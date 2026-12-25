@@ -1120,6 +1120,17 @@ solve_parity_hash_high( BitBoard my_bits,
   int cached_flips[64];
   unsigned int diff1, diff2;
   HashEntry entry;
+#ifndef ZSB_PARITY_BUSY
+#define ZSB_PARITY_BUSY  1
+#endif
+#if ZSB_PARITY_BUSY
+  int did_busy = 0;
+  unsigned int busy_h1 = 0, busy_h2 = 0;
+  int def_count = 0;
+  int def_sq[64], def_flips[64];
+  BitBoard def_my[64], def_opp[64];
+  int ret_val = 0;
+#endif
 
   INCREMENT_COUNTER( nodes );
 
@@ -1226,6 +1237,16 @@ solve_parity_hash_high( BitBoard my_bits,
     }
   }
 
+  /* [ZSB] Register in-flight position for empties >= 11 */
+#if ZSB_PARITY_BUSY
+  if ( (zsb_smp_threads > 1) && (empties >= 11) ) {
+    busy_h1 = hash1;
+    busy_h2 = hash2;
+    zsb_busy_enter( busy_h1, busy_h2, empties, 0, zsb_thread_id );
+    did_busy = 1;
+  }
+#endif
+
   /* Try move with highest goodness value */
 
   sq = move_order[best_index];
@@ -1271,7 +1292,12 @@ solve_parity_hash_high( BitBoard my_bits,
       best_move = best_sq;
       add_hash( ENDGAME_MODE, score, best_move,
 		ENDGAME_SCORE | LOWER_BOUND, empties, 0 );
+#if ZSB_PARITY_BUSY
+      ret_val = score;
+      goto p_exit;
+#else
       return score;
+#endif
     }
     alpha = score;
   }
@@ -1313,6 +1339,23 @@ solve_parity_hash_high( BitBoard my_bits,
     hash1 ^= diff1;
     hash2 ^= diff2;
 
+#if ZSB_PARITY_BUSY
+    /* [ZSB] Defer busy sibling subtrees at empties >= 12 to avoid duplicate work */
+    if ( (zsb_smp_threads > 1) && (empties >= 12) &&
+         zsb_busy_check( hash1, hash2, empties - 1, 0, zsb_thread_id ) ) {
+      UndoFlips( flipped, oppcol );
+      hash1 ^= diff1;
+      hash2 ^= diff2;
+      board[sq] = EMPTY;
+      def_sq[def_count] = sq;
+      def_flips[def_count] = flipped;
+      def_my[def_count] = bb_flips;
+      def_opp[def_count] = new_opp_bits;
+      def_count++;
+      continue;
+    }
+#endif
+
     region_parity ^= quadrant_mask[sq];
 
     pred = end_move_list[sq].pred;
@@ -1346,7 +1389,12 @@ solve_parity_hash_high( BitBoard my_bits,
 	  best_move = sq;
 	  add_hash( ENDGAME_MODE, score, best_move,
 		    ENDGAME_SCORE | LOWER_BOUND, empties, 0 );
+#if ZSB_PARITY_BUSY
+	  ret_val = score;
+	  goto p_exit;
+#else
 	  return score;
+#endif
 	}
 	alpha = ev;
       }
@@ -1364,17 +1412,77 @@ solve_parity_hash_high( BitBoard my_bits,
 	if ( (tt_check.flags & (EXACT_VALUE | LOWER_BOUND)) &&
 	     (tt_check.eval >= beta) ) {
 	  best_move = tt_check.move[0];
+#if ZSB_PARITY_BUSY
+	  ret_val = tt_check.eval;
+	  goto p_exit;
+#else
 	  return tt_check.eval;
+#endif
 	}
 	if ( (tt_check.flags & (EXACT_VALUE | UPPER_BOUND)) &&
 	     (tt_check.eval <= alpha) ) {
 	  best_move = tt_check.move[0];
+#if ZSB_PARITY_BUSY
+	  ret_val = tt_check.eval;
+	  goto p_exit;
+#else
 	  return tt_check.eval;
+#endif
 	}
       }
     }
     /* [ZSB END] */
   }
+
+#if ZSB_PARITY_BUSY
+  /* [ZSB] Second pass: search any deferred busy sibling moves */
+  for ( i = 0; i < def_count; i++ ) {
+    sq = def_sq[i];
+    flipped = def_flips[i];
+    bb_flips = def_my[i];
+    new_opp_bits = def_opp[i];
+
+    (void) DoFlips_hash( sq, color );
+    board[sq] = color;
+    diff1 = hash_update1 ^ hash_put_value1[color][sq];
+    diff2 = hash_update2 ^ hash_put_value2[color][sq];
+    hash1 ^= diff1;
+    hash2 ^= diff2;
+    region_parity ^= quadrant_mask[sq];
+
+    pred = end_move_list[sq].pred;
+    succ = end_move_list[sq].succ;
+    end_move_list[pred].succ = succ;
+    end_move_list[succ].pred = pred;
+
+    new_disc_diff = -disc_diff - 2 * flipped - 1;
+    ev = -solve_parity_hash_high( new_opp_bits, bb_flips, -beta, -alpha,
+                                  oppcol, empties - 1, new_disc_diff, TRUE );
+
+    region_parity ^= quadrant_mask[sq];
+    UndoFlips( flipped, oppcol );
+    hash1 ^= diff1;
+    hash2 ^= diff2;
+    board[sq] = EMPTY;
+    end_move_list[pred].succ = sq;
+    end_move_list[succ].pred = sq;
+
+    if ( ev > score ) {
+      score = ev;
+      if ( ev > alpha ) {
+	if ( ev >= beta ) {
+	  best_move = sq;
+	  add_hash( ENDGAME_MODE, score, best_move,
+		    ENDGAME_SCORE | LOWER_BOUND, empties, 0 );
+	  ret_val = score;
+	  goto p_exit;
+	}
+	alpha = ev;
+      }
+      best_sq = sq;
+    }
+  }
+#endif
 
   best_move = best_sq;
   if ( score > in_alpha )
@@ -1383,8 +1491,15 @@ solve_parity_hash_high( BitBoard my_bits,
   else
     add_hash( ENDGAME_MODE, score, best_move,
 	      ENDGAME_SCORE | UPPER_BOUND, empties, 0 );
-
+#if ZSB_PARITY_BUSY
+  ret_val = score;
+p_exit:
+  if ( did_busy )
+    zsb_busy_leave( busy_h1, busy_h2, zsb_thread_id );
+  return ret_val;
+#else
   return score;
+#endif
 }
 
 
