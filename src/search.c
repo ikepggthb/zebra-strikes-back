@@ -157,30 +157,35 @@ static int endgame_last1(SearchCtx *ctx, uint64_t P, uint64_t O, int sq,
     return zsb_exact_terminal(P, O);
 }
 
-static int endgame_last2(SearchCtx *ctx, uint64_t P, uint64_t O,
-                         uint64_t empties, int alpha, int beta, int passed) {
+static int
+endgame_last2( SearchCtx *ctx, uint64_t P, uint64_t O,
+               uint64_t empties, int alpha, int beta, int passed ) {
     ctx->nodes++;
     int sq1 = zsb_ctz64(empties);
     int sq2 = zsb_ctz64(zsb_clear_lsb(empties));
     int best = -65;
     int played = 0;
 
-    uint64_t f1 = zsb_flip(sq1, P, O);
-    if (f1) {
-        played = 1;
-        uint64_t np = O ^ f1;
-        uint64_t no = P | f1 | (1ULL << sq1);
-        int s = -endgame_last1(ctx, np, no, sq2, -beta, -alpha);
-        if (s >= beta) return s;
-        if (s > best) { best = s; if (s > alpha) alpha = s; }
+    if (zsb_neighbor_mask[sq1] & O) {
+        uint64_t f1 = zsb_flip(sq1, P, O);
+        if (f1) {
+            played = 1;
+            uint64_t np = O ^ f1;
+            uint64_t no = P | f1 | (1ULL << sq1);
+            int s = -endgame_last1(ctx, np, no, sq2, -beta, -alpha);
+            if (s >= beta) return s;
+            if (s > best) { best = s; if (s > alpha) alpha = s; }
+        }
     }
-    uint64_t f2 = zsb_flip(sq2, P, O);
-    if (f2) {
-        played = 1;
-        uint64_t np = O ^ f2;
-        uint64_t no = P | f2 | (1ULL << sq2);
-        int s = -endgame_last1(ctx, np, no, sq1, -beta, -alpha);
-        if (s > best) best = s;
+    if (zsb_neighbor_mask[sq2] & O) {
+        uint64_t f2 = zsb_flip(sq2, P, O);
+        if (f2) {
+            played = 1;
+            uint64_t np = O ^ f2;
+            uint64_t no = P | f2 | (1ULL << sq2);
+            int s = -endgame_last1(ctx, np, no, sq1, -beta, -alpha);
+            if (s > best) best = s;
+        }
     }
     if (!played) {
         if (passed) return zsb_exact_terminal(P, O);
@@ -189,8 +194,9 @@ static int endgame_last2(SearchCtx *ctx, uint64_t P, uint64_t O,
     return best;
 }
 
-static int endgame_last3(SearchCtx *ctx, uint64_t P, uint64_t O,
-                         uint64_t empties, int alpha, int beta, int passed) {
+static int
+endgame_last3( SearchCtx *ctx, uint64_t P, uint64_t O,
+               uint64_t empties, int alpha, int beta, int passed ) {
     ctx->nodes++;
     uint64_t b = empties;
     int sqs[3];
@@ -202,6 +208,7 @@ static int endgame_last3(SearchCtx *ctx, uint64_t P, uint64_t O,
     int played = 0;
     for (int i = 0; i < 3; i++) {
         int sq = sqs[i];
+        if (!(zsb_neighbor_mask[sq] & O)) continue;
         uint64_t f = zsb_flip(sq, P, O);
         if (!f) continue;
         played = 1;
@@ -217,9 +224,10 @@ static int endgame_last3(SearchCtx *ctx, uint64_t P, uint64_t O,
     return best;
 }
 
-static int endgame_last4(SearchCtx *ctx, uint64_t P, uint64_t O,
-                         uint64_t empties, uint32_t parity,
-                         int alpha, int beta, int passed) {
+static int
+endgame_last4( SearchCtx *ctx, uint64_t P, uint64_t O,
+               uint64_t empties, uint32_t parity,
+               int alpha, int beta, int passed ) {
     ctx->nodes++;
     /* Partition into odd-parity quadrant empties first (Zebra region_parity!) */
     int sqs[4];
@@ -239,6 +247,7 @@ static int endgame_last4(SearchCtx *ctx, uint64_t P, uint64_t O,
     int played = 0;
     for (int i = 0; i < 4; i++) {
         int sq = sqs[i];
+        if (!(zsb_neighbor_mask[sq] & O)) continue;
         uint64_t f = zsb_flip(sq, P, O);
         if (!f) continue;
         played = 1;
@@ -316,7 +325,7 @@ static int endgame_search(SearchCtx *ctx, uint64_t P, uint64_t O, uint64_t empti
     uint64_t moves = zsb_get_moves(P, O);
     if (!moves) {
         if (passed) return zsb_exact_terminal(P, O);
-        return -endgame_search(ctx, O, P, empties, hash ^ zsb_zobrist_turn,
+        return -endgame_search(ctx, O, P, empties, zsb_hash_fast(O, P),
                                num_empties, parity, -beta, -alpha, ply + 1, 1);
     }
 
@@ -350,12 +359,7 @@ static int endgame_search(SearchCtx *ctx, uint64_t P, uint64_t O, uint64_t empti
             uint64_t f = zsb_flip(sq, P, O);
             uint64_t np = O ^ f;
             uint64_t no = P | f | bit;
-            uint64_t nh = hash ^ zsb_zobrist_p[sq] ^ zsb_zobrist_turn;
-            uint64_t fb = f;
-            while (fb) {
-                int fsq = zsb_pop_lsb(&fb);
-                nh ^= zsb_zobrist_p[fsq] ^ zsb_zobrist_o[fsq];
-            }
+            uint64_t nh = (num_empties == 6) ? zsb_hash_fast(np, no) : 0ULL;
             int s;
             if (i == 0 || alpha + 1 >= beta) {
                 s = -endgame_search(ctx, np, no, empties ^ bit, nh,
@@ -404,10 +408,18 @@ static int endgame_search(SearchCtx *ctx, uint64_t P, uint64_t O, uint64_t empti
         if (sq == tt_move) sc += 100000;
         if (bit & ZSB_CORNER_MASK) sc += 2000;
         if (parity & zsb_quadrant_bit[sq]) sc += 1500;
-        /* Fastest-first: minimize opponent mobility */
+        /* [ZSB] Zebra fastest-first + quadrant parity + cheap potential mobility */
+        uint64_t next_empties = empties ^ bit;
         int omob = zsb_popcount64(zsb_get_moves(np, no));
         sc -= omob * 512;
-        if (ctx->thread_id > 0) sc += (int)(((uint32_t)sq * 2654435761u ^ (uint32_t)ctx->thread_id) & 63u);
+        if (num_empties >= 12) {
+            uint64_t adj = ((no << 1) & 0xfefefefefefefefeULL) | ((no >> 1) & 0x7f7f7f7f7f7f7f7fULL)
+                         | (no << 8) | (no >> 8)
+                         | ((no << 7) & 0x7f7f7f7f7f7f7f00ULL) | ((no >> 7) & 0x00fefefefefefefeULL)
+                         | ((no << 9) & 0xfefefefefefefe00ULL) | ((no >> 9) & 0x007f7f7f7f7f7f7fULL);
+            sc -= zsb_popcount64(adj & next_empties) * 96; /* fewer frontier discs -> better */
+        }
+        if (ctx->thread_id > 0) sc += (int)(((uint32_t)sq * 2654435761u ^ (uint32_t)ctx->thread_id) & 31u);
 
         int idx = nm++;
         while (idx > 0 && sc > list[idx - 1].score) {
@@ -421,26 +433,78 @@ static int endgame_search(SearchCtx *ctx, uint64_t P, uint64_t O, uint64_t empti
         list[idx].no    = no;
     }
 
-    /* Compute child hashes & run ETC only when needed (empties >= 11) */
+    /* [ZSB] Compute child hashes & run ETC with beta-cutoff, fail-low pruning,
+       and TT-guided reordering of remaining moves. */
     uint64_t chash[36];
-    bool have_chash = (use_shared_tt && ctx->use_etc && num_empties >= 11);
+    uint64_t skip_mask = 0;
+    int best = -65;
+    int best_move = list[0].sq;
+    bool have_chash = (use_shared_tt && ctx->use_etc && num_empties >= 10);
     if (have_chash) {
+        int remaining = nm;
+        bool need_resort = false;
         for (int i = 0; i < nm; i++) {
-            uint64_t nh = hash ^ zsb_zobrist_p[list[i].sq] ^ zsb_zobrist_turn;
-            uint64_t fb = list[i].flips;
-            while (fb) {
-                int fsq = zsb_pop_lsb(&fb);
-                nh ^= zsb_zobrist_p[fsq] ^ zsb_zobrist_o[fsq];
-            }
+            uint64_t nh = zsb_hash_fast(list[i].np, list[i].no);
             chash[i] = nh;
             TTEntry cte;
-            if (zsb_tt_probe(ctx->tt, nh, &cte) && cte.depth >= num_empties - 1 && cte.selectivity == 0x80u) {
-                if (-cte.upper >= beta) {
-                    zsb_tt_store(ctx->tt, hash, (int16_t)(-cte.upper), 64,
-                                 (uint8_t)num_empties, 0x80u, (uint8_t)list[i].sq);
-                    return -cte.upper;
+            if (zsb_tt_probe(ctx->tt, nh, &cte)) {
+                if (cte.selectivity == 0x80u && cte.depth >= num_empties - 1) {
+                    int lo = -cte.upper;
+                    int hi = -cte.lower;
+                    if (lo >= beta) {
+                        zsb_tt_store(ctx->tt, hash, (int16_t)lo, 64,
+                                     (uint8_t)num_empties, 0x80u, (uint8_t)list[i].sq);
+                        return lo;
+                    }
+                    if (hi <= alpha) {
+                        if (hi > best) { best = hi; best_move = list[i].sq; }
+                        skip_mask |= 1ULL << i;
+                        remaining--;
+                        continue;
+                    }
+                }
+                /* Boost child ordering using existing TT entry */
+                int bonus = (int)cte.depth * 32;
+                if (cte.selectivity == 0x80u) {
+                    int mid = -(cte.lower + cte.upper);
+                    bonus += clamp_score(mid * 32, -2048, 2048);
+                } else if (!(cte.selectivity & 0x80u)) {
+                    int mid = -((cte.lower + cte.upper) >> 1);
+                    bonus += clamp_score(mid >> 3, -2048, 2048);
+                }
+                if (bonus != 0) {
+                    list[i].score += bonus;
+                    need_resort = true;
                 }
             }
+        }
+        if (remaining == 0) {
+            int16_t l = (best > orig_alpha) ? (int16_t)best : -64;
+            int16_t u = (best < orig_beta)  ? (int16_t)best :  64;
+            zsb_tt_store(ctx->tt, hash, l, u, (uint8_t)num_empties, 0x80u, (uint8_t)best_move);
+            return best;
+        }
+        if (need_resort && nm > 1) {
+            /* Insertion sort non-skipped moves together with chash/skip bit */
+            uint64_t new_skip = 0;
+            for (int i = 1; i < nm; i++) {
+                MoveItem tm = list[i];
+                uint64_t th = chash[i];
+                int tsk = (int)((skip_mask >> i) & 1ULL);
+                int j = i;
+                while (j > 0 && tm.score > list[j - 1].score) {
+                    list[j]  = list[j - 1];
+                    chash[j] = chash[j - 1];
+                    if ((skip_mask >> (j - 1)) & 1ULL) skip_mask |= (1ULL << j);
+                    else skip_mask &= ~(1ULL << j);
+                    j--;
+                }
+                list[j]  = tm;
+                chash[j] = th;
+                if (tsk) skip_mask |= (1ULL << j);
+                else     skip_mask &= ~(1ULL << j);
+            }
+            (void)new_skip;
         }
     }
 
@@ -456,24 +520,14 @@ static int endgame_search(SearchCtx *ctx, uint64_t P, uint64_t O, uint64_t empti
         ctx->cut_stack[ply].active      = 1;
     }
 
-    int best = -65;
-    int best_move = list[0].sq;
+    int searched = 0;
     for (int i = 0; i < nm; i++) {
+        if (skip_mask & (1ULL << i)) continue;
         int sq = list[i].sq;
         uint64_t bit = 1ULL << sq;
-        uint64_t nh;
-        if (have_chash) {
-            nh = chash[i];
-        } else {
-            nh = hash ^ zsb_zobrist_p[sq] ^ zsb_zobrist_turn;
-            uint64_t fb = list[i].flips;
-            while (fb) {
-                int fsq = zsb_pop_lsb(&fb);
-                nh ^= zsb_zobrist_p[fsq] ^ zsb_zobrist_o[fsq];
-            }
-        }
+        uint64_t nh = have_chash ? chash[i] : zsb_hash_fast(list[i].np, list[i].no);
         int s;
-        if (i == 0 || alpha + 1 >= beta) {
+        if (searched++ == 0 || alpha + 1 >= beta) {
             s = -endgame_search(ctx, list[i].np, list[i].no, empties ^ bit, nh,
                                 num_empties - 1, parity ^ zsb_quadrant_bit[sq],
                                 -beta, -alpha, ply + 1, 0);
@@ -571,7 +625,7 @@ static int midgame_search(SearchCtx *ctx, uint64_t P, uint64_t O,
         }
         EvalState next_est;
         zsb_eval_state_pass(&next_est, est);
-        return -midgame_search(ctx, O, P, &next_est, hash ^ zsb_zobrist_turn,
+        return -midgame_search(ctx, O, P, &next_est, zsb_hash_fast(O, P),
                                depth, sel, -beta, -alpha, ply + 1, 1, empties);
     }
 
@@ -608,12 +662,7 @@ static int midgame_search(SearchCtx *ctx, uint64_t P, uint64_t O,
         uint64_t f = zsb_flip(sq, P, O);
         uint64_t np = O ^ f;
         uint64_t no = P | f | bit;
-        uint64_t nh = hash ^ zsb_zobrist_p[sq] ^ zsb_zobrist_turn;
-        uint64_t fb = f;
-        while (fb) {
-            int fsq = zsb_pop_lsb(&fb);
-            nh ^= zsb_zobrist_p[fsq] ^ zsb_zobrist_o[fsq];
-        }
+        uint64_t nh = zsb_hash_fast(np, no);
 
         int sc = 0;
         if (sq == tt_move) sc += 200000;
@@ -737,16 +786,12 @@ static int extract_pv(const TransTable *tt, uint64_t P, uint64_t O, int *pv, int
         uint64_t bit = 1ULL << te.move;
         uint64_t np = O ^ f;
         uint64_t no = P | f | bit;
-        hash ^= zsb_zobrist_p[te.move] ^ zsb_zobrist_turn;
-        while (f) {
-            int fsq = zsb_pop_lsb(&f);
-            hash ^= zsb_zobrist_p[fsq] ^ zsb_zobrist_o[fsq];
-        }
         P = np; O = no;
+        hash = zsb_hash_fast(P, O);
         if (!zsb_get_moves(P, O)) {
             if (!zsb_get_moves(O, P)) break;
             uint64_t tmp = P; P = O; O = tmp;
-            hash ^= zsb_zobrist_turn;
+            hash = zsb_hash_fast(P, O);
         }
     }
     return len;
@@ -771,7 +816,7 @@ static int root_midgame(SearchCtx *ctx, uint64_t P, uint64_t O, int depth, int s
     uint64_t hash = zsb_board_hash(P, O);
     uint64_t moves = zsb_get_moves(P, O);
     int empties = zsb_popcount64(~(P | O));
-    if (!moves) { *best_move_out = ZSB_PASS; return -midgame_search(ctx, O, P, &est, hash ^ zsb_zobrist_turn, depth, sel, -ZSB_EVAL_WIN, ZSB_EVAL_WIN, 1, 1, empties); }
+    if (!moves) { *best_move_out = ZSB_PASS; return -midgame_search(ctx, O, P, &est, zsb_hash_fast(O, P), depth, sel, -ZSB_EVAL_WIN, ZSB_EVAL_WIN, 1, 1, empties); }
 
     int tt_move = ZSB_NO_MOVE;
     TTEntry te;
@@ -814,9 +859,7 @@ static int root_midgame(SearchCtx *ctx, uint64_t P, uint64_t O, int depth, int s
         int cur_a = alpha, cur_b = beta;
         best = -ZSB_EVAL_WIN - 10;
         for (int i = 0; i < nm; i++) {
-            uint64_t nh = hash ^ zsb_zobrist_p[list[i].sq] ^ zsb_zobrist_turn;
-            uint64_t fb = list[i].flips;
-            while (fb) { int fsq = zsb_pop_lsb(&fb); nh ^= zsb_zobrist_p[fsq] ^ zsb_zobrist_o[fsq]; }
+            uint64_t nh = zsb_hash_fast(list[i].np, list[i].no);
             zsb_eval_state_move(&next_est, list[i].sq, list[i].flips, &est);
 
             int s;
@@ -863,7 +906,7 @@ static int root_endgame(SearchCtx *ctx, uint64_t P, uint64_t O,
     uint64_t moves = zsb_get_moves(P, O);
     if (!moves) {
         *best_move_out = ZSB_PASS;
-        return -endgame_search(ctx, O, P, empties, hash ^ zsb_zobrist_turn,
+        return -endgame_search(ctx, O, P, empties, zsb_hash_fast(O, P),
                                num_empties, parity, -beta, -alpha, 1, 1);
     }
 
@@ -902,9 +945,7 @@ static int root_endgame(SearchCtx *ctx, uint64_t P, uint64_t O,
         int i = (k + start_rot) % nm;
         int sq = list[i].sq;
         uint64_t bit = 1ULL << sq;
-        uint64_t nh = hash ^ zsb_zobrist_p[sq] ^ zsb_zobrist_turn;
-        uint64_t fb = list[i].flips;
-        while (fb) { int fsq = zsb_pop_lsb(&fb); nh ^= zsb_zobrist_p[fsq] ^ zsb_zobrist_o[fsq]; }
+        uint64_t nh = zsb_hash_fast(list[i].np, list[i].no);
 
         /* Pre-check shared TT to skip root moves already solved by another thread */
         if (ctx->num_threads > 1) {
@@ -969,10 +1010,13 @@ static int
 root_endgame_mtdf( SearchCtx *ctx, uint64_t P, uint64_t O,
                    int *best_move_out, int guess ) {
     int lo = -64, hi = 64;
-    int g = clamp_score(guess, -64, 64);
+    int g = clamp_score(guess, -64, 64) & ~1;
     int bm = ZSB_NO_MOVE;
     while (lo < hi) {
-        int beta = (g == lo) ? (g + 1) : g;
+        int beta;
+        if (g <= lo)      beta = lo + 1;
+        else if (g > hi)  beta = hi;
+        else              beta = g;
         int s = root_endgame(ctx, P, O, &bm, beta - 1, beta);
         if (s == ZSB_ABORT_SENTINEL || atomic_load_explicit(ctx->stop_flag, memory_order_relaxed))
             return ZSB_ABORT_SENTINEL;

@@ -36,6 +36,15 @@ uint64_t zsb_zobrist_turn;
 ZSB_ALIGN(32) uint64_t zsb_flip_mask_avx2[64][4];
 #endif
 
+/* [ZSB BEGIN] BMI2 line flip & last_flip lookup tables */
+#if ZSB_HAS_BMI2
+uint64_t zsb_bmi2_line_mask[64][4];
+uint8_t  zsb_bmi2_line_pos[64][4];
+uint8_t  zsb_bmi2_flip_tbl[8][256][64];
+uint8_t  zsb_bmi2_last_flip_tbl[8][256];
+#endif
+/* [ZSB END] BMI2 line flip & last_flip lookup tables */
+
 double zsb_now_sec(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -158,22 +167,80 @@ void zsb_bitboard_init(void) {
         zsb_flip_mask_avx2[sq][2] = md7;
         zsb_flip_mask_avx2[sq][3] = md9;
 #endif
+
+#if ZSB_HAS_BMI2
+        /* [ZSB] Full line masks (including sq) and bit index of sq within each mask */
+        uint64_t sqbit = 1ULL << sq;
+        uint64_t f0 = mh | sqbit;
+        uint64_t f1 = mv | sqbit;
+        uint64_t f2 = md7 | sqbit;
+        uint64_t f3 = md9 | sqbit;
+        zsb_bmi2_line_mask[sq][0] = f0;
+        zsb_bmi2_line_mask[sq][1] = f1;
+        zsb_bmi2_line_mask[sq][2] = f2;
+        zsb_bmi2_line_mask[sq][3] = f3;
+        zsb_bmi2_line_pos[sq][0]  = (uint8_t)zsb_popcount64( f0 & ( sqbit - 1ULL ) );
+        zsb_bmi2_line_pos[sq][1]  = (uint8_t)zsb_popcount64( f1 & ( sqbit - 1ULL ) );
+        zsb_bmi2_line_pos[sq][2]  = (uint8_t)zsb_popcount64( f2 & ( sqbit - 1ULL ) );
+        zsb_bmi2_line_pos[sq][3]  = (uint8_t)zsb_popcount64( f3 & ( sqbit - 1ULL ) );
+#endif
     }
+
+#if ZSB_HAS_BMI2
+    /* [ZSB] Populate 8-bit line flip table (128 KB) and last_flip count table (2 KB) */
+    for ( int pos = 0; pos < 8; pos++ ) {
+        for ( int p8 = 0; p8 < 256; p8++ ) {
+            /* last_flip count: all bits != pos are either P (1) or O (0) */
+            int cnt = 0;
+            for ( int i = pos + 1; i < 8; i++ ) {
+                if ( p8 & ( 1 << i ) ) {
+                    cnt += i - pos - 1;
+                    break;
+                }
+            }
+            for ( int i = pos - 1; i >= 0; i-- ) {
+                if ( p8 & ( 1 << i ) ) {
+                    cnt += pos - i - 1;
+                    break;
+                }
+            }
+            zsb_bmi2_last_flip_tbl[pos][p8] = (uint8_t)cnt;
+
+            /* general flip mask: indexed by inner 6 bits of O (bits 1..6) */
+            for ( int oi = 0; oi < 64; oi++ ) {
+                int o8 = oi << 1;
+                uint8_t flips = 0;
+                uint8_t cand = 0;
+                for ( int i = pos + 1; i < 8; i++ ) {
+                    if ( o8 & ( 1 << i ) ) cand |= (uint8_t)( 1u << i );
+                    else if ( p8 & ( 1 << i ) ) { flips |= cand; break; }
+                    else break;
+                }
+                cand = 0;
+                for ( int i = pos - 1; i >= 0; i-- ) {
+                    if ( o8 & ( 1 << i ) ) cand |= (uint8_t)( 1u << i );
+                    else if ( p8 & ( 1 << i ) ) { flips |= cand; break; }
+                    else break;
+                }
+                zsb_bmi2_flip_tbl[pos][p8][oi] = flips;
+            }
+        }
+    }
+#endif
 
     init_edge_stability();
 }
 
-uint64_t zsb_board_hash(uint64_t P, uint64_t O) {
-    uint64_t h = 0;
-    uint64_t b = P;
-    while (b) {
-        h ^= zsb_zobrist_p[zsb_pop_lsb(&b)];
-    }
-    b = O;
-    while (b) {
-        h ^= zsb_zobrist_o[zsb_pop_lsb(&b)];
-    }
-    return h;
+
+
+/*
+   ZSB_BOARD_HASH
+   [ZSB] Returns the hardware-fast 64-bit board hash for (P, O).
+*/
+
+uint64_t
+zsb_board_hash( uint64_t P, uint64_t O ) {
+    return zsb_hash_fast( P, O );
 }
 
 uint64_t zsb_flip_portable(int sq, uint64_t P, uint64_t O) {

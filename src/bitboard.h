@@ -276,25 +276,90 @@ ZSB_INLINE uint64_t zsb_flip_avx2(int sq, uint64_t P, uint64_t O) {
 }
 #endif
 
+/* [ZSB BEGIN] Hardware-fast bitboard hash & BMI2 pext/pdep flip tables */
+
+/*
+   ZSB_HASH_FAST
+   [ZSB] Computes a 64-bit hash directly from (P, O) in 4 arithmetic ops,
+   eliminating Zobrist flipped-disc loops throughout the endgame solver.
+*/
+
+ZSB_INLINE uint64_t
+zsb_hash_fast( uint64_t P, uint64_t O ) {
+    uint64_t h = ( P * 0x9e3779b97f4a7c15ULL ) ^ ( O * 0xbf58476d1ce4e5b9ULL );
+    h ^= h >> 30;
+    h *= 0x94d049bb133111ebULL;
+    return h ^ ( h >> 27 );
+}
+
+#if ZSB_HAS_BMI2
+extern uint64_t zsb_bmi2_line_mask[64][4];
+extern uint8_t  zsb_bmi2_line_pos[64][4];
+extern uint8_t  zsb_bmi2_flip_tbl[8][256][64];     /* 128 KB (L2 resident) */
+extern uint8_t  zsb_bmi2_last_flip_tbl[8][256];    /*   2 KB (L1d resident) */
+
+/*
+   ZSB_FLIP_BMI2
+   [ZSB] Exact 4-direction flip calculation via BMI2 _pext_u64/_pdep_u64 and
+   a 128 KB L2-resident 8-bit line lookup table.
+*/
+
+ZSB_INLINE uint64_t
+zsb_flip_bmi2( int sq, uint64_t P, uint64_t O ) {
+    const uint64_t *m = zsb_bmi2_line_mask[sq];
+    const uint8_t  *p = zsb_bmi2_line_pos[sq];
+
+    uint64_t m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3];
+    uint8_t f0 = zsb_bmi2_flip_tbl[p[0]][_pext_u64( P, m0 )][( _pext_u64( O, m0 ) >> 1 ) & 0x3fu];
+    uint8_t f1 = zsb_bmi2_flip_tbl[p[1]][_pext_u64( P, m1 )][( _pext_u64( O, m1 ) >> 1 ) & 0x3fu];
+    uint8_t f2 = zsb_bmi2_flip_tbl[p[2]][_pext_u64( P, m2 )][( _pext_u64( O, m2 ) >> 1 ) & 0x3fu];
+    uint8_t f3 = zsb_bmi2_flip_tbl[p[3]][_pext_u64( P, m3 )][( _pext_u64( O, m3 ) >> 1 ) & 0x3fu];
+
+    return _pdep_u64( f0, m0 ) | _pdep_u64( f1, m1 ) |
+           _pdep_u64( f2, m2 ) | _pdep_u64( f3, m3 );
+}
+#endif
+
 /* Primary flip function */
-ZSB_INLINE uint64_t zsb_flip(int sq, uint64_t P, uint64_t O) {
-#if ZSB_HAS_AVX2
-    return zsb_flip_avx2(sq, P, O);
+ZSB_INLINE uint64_t
+zsb_flip( int sq, uint64_t P, uint64_t O ) {
+#if ZSB_HAS_BMI2
+    return zsb_flip_bmi2( sq, P, O );
+#elif ZSB_HAS_AVX2
+    return zsb_flip_avx2( sq, P, O );
 #else
-    return zsb_flip_portable(sq, P, O);
+    return zsb_flip_portable( sq, P, O );
 #endif
 }
 
-/* Count flips directly without full flip mask if needed (uses zsb_flip for simplicity/speed) */
-ZSB_INLINE int zsb_count_flips(int sq, uint64_t P, uint64_t O) {
-    return zsb_popcount64(zsb_flip(sq, P, O));
+/* Count flips directly without full flip mask if needed */
+ZSB_INLINE int
+zsb_count_flips( int sq, uint64_t P, uint64_t O ) {
+    return zsb_popcount64( zsb_flip( sq, P, O ) );
 }
 
-/* Fast last-1-empty disc flip count (Edax/Zebra trick) */
-ZSB_INLINE int zsb_last_flip(int sq, uint64_t P) {
-    uint64_t O = ~(P | (1ULL << sq));
-    return zsb_popcount64(zsb_flip(sq, P, O));
+/*
+   ZSB_LAST_FLIP
+   [ZSB] Fast 1-empty disc flip count. On BMI2 targets uses a 2 KB L1d table
+   (4 pext + 4 byte loads + 3 adds, no popcount or pdep needed).
+*/
+
+ZSB_INLINE int
+zsb_last_flip( int sq, uint64_t P ) {
+#if ZSB_HAS_BMI2
+    const uint64_t *m = zsb_bmi2_line_mask[sq];
+    const uint8_t  *p = zsb_bmi2_line_pos[sq];
+    return zsb_bmi2_last_flip_tbl[p[0]][_pext_u64( P, m[0] )]
+         + zsb_bmi2_last_flip_tbl[p[1]][_pext_u64( P, m[1] )]
+         + zsb_bmi2_last_flip_tbl[p[2]][_pext_u64( P, m[2] )]
+         + zsb_bmi2_last_flip_tbl[p[3]][_pext_u64( P, m[3] )];
+#else
+    uint64_t O = ~( P | ( 1ULL << sq ) );
+    return zsb_popcount64( zsb_flip( sq, P, O ) );
+#endif
 }
+
+/* [ZSB END] Hardware-fast bitboard hash & BMI2 pext/pdep flip tables */
 
 /* Stability pruning: lower bound on opponent's (or player's) stable discs */
 int zsb_get_stable_discs(uint64_t P, uint64_t O);

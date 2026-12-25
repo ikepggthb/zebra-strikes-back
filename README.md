@@ -66,21 +66,29 @@ make test              # runs perft(1..8), SIMD parity, EvalState, TT, and SMP t
 |---|---:|---:|---:|
 | ZSB portable C11 (1T, no AVX2/BMI2) | 2,656,892 | 0.444s | 5.98 MNPS |
 | ZSB v1 heuristic (1T) | 3,714,944 | 0.233s | 15.92 MNPS |
-| **ZSB v3.1 Linear (1T)** | **2,087,265** | **0.153s** | 13.67 MNPS |
-| **ZSB v3.1 FM (1T)** | **2,087,199** | **0.167s** | 12.48 MNPS |
-| **ZSB v3.1 Z-Embed MLP (1T)** | **1,951,073** | **0.167s** | 11.69 MNPS |
-| **ZSB v3.1 Z-Embed MLP (4T cut-prop)** | 4,935,752 | **0.112s** | 44.23 MNPS |
-| Edax 4.7 reference (1T) | 2,230,985 | 0.082s | 27.21 MNPS |
+| ZSB v3.1 Z-Embed MLP (1T) | 1,951,073 | 0.167s | 11.69 MNPS |
+| **ZSB v5 Z-Embed MLP (1T)** | **1,835,686** | **0.150s** | 12.20 MNPS |
+| **ZSB v5 Z-Embed MLP (4T cut-prop)** | 5,182,786 | **0.111s** | **46.82 MNPS** |
+| Edax 4.7 reference (1T) | 2,230,985 | 0.080s | 27.89 MNPS |
+| Edax 4.7 reference (4T) | 2,640,533 | 0.114s | 23.16 MNPS |
 
 ### Endgame Exact Solver: `fforum-20-39.obf` (20 positions, 17–20 empties)
 | Engine / Config | Nodes | Time | NPS | β/FL-Props |
 |---|---:|---:|---:|---:|
 | ZSB v1 (1T) | 731,736,598 | 45.973s | 15.92 MNPS | 0 |
 | ZSB v2 MTD(f) (1T) | 565,929,710 | 34.306s | 16.50 MNPS | 0 |
-| **ZSB v3.1 Z-Embed MLP (1T)** | **259,638,213** | **19.453s** | 13.35 MNPS | 0 |
-| **ZSB v3.1 Z-Embed MLP (4T cut-prop)** | **737,333,946** | **13.341s** | **55.27 MNPS** | **1,420** |
-| Edax 4.7 reference (1T) | 107,417,741 | 3.790s | 28.34 MNPS | — |
-| Edax 4.7 reference (4T) | 123,176,744 | 1.594s | 77.28 MNPS | — |
+| ZSB v3.1 Z-Embed MLP (1T) | 259,638,213 | 19.453s | 13.35 MNPS | 0 |
+| **ZSB v5 Z-Embed MLP (1T)** | **251,553,300** | **16.646s** | **15.11 MNPS** | 0 |
+| **ZSB v5 Z-Embed MLP (4T cut-prop)** | 824,144,156 | **11.817s** | **69.74 MNPS** | **1,714** |
+| Edax 4.7 reference (1T) | 107,417,741 | 3.708s | 28.97 MNPS | — |
+| Edax 4.7 reference (4T) | 123,921,021 | 1.768s | 70.09 MNPS | — |
+
+### Endgame Exact Solver: `fforum-40-59.obf` #1–#7 (20–24 empties, 100% exact, 7/7 exact vs Edax 4.7)
+| Engine / Config | Nodes | Time | NPS | β/FL-Props |
+|---|---:|---:|---:|---:|
+| ZSB v3.1 Z-Embed MLP (4T) | 2,681,700,687 | 39.476s | 67.93 MNPS | 2,973 |
+| **ZSB v5 Z-Embed MLP (4T)** | **2,625,382,413** | **32.069s** | **81.87 MNPS** | **2,697** |
+| Edax 4.7 reference (4T) | 476,484,708 | 4.731s | 100.72 MNPS | — |
 
 ### Duplicate-Opening Matches (Egaroucid-25M 8ep/12M model)
 - **`Z-Embed MLP` vs `Linear` (d=6)**: **W=18 D=2 L=10 (63.3%, `+2.60` avg diff)**
