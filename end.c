@@ -125,6 +125,47 @@ ZSB_TLS MoveLink end_move_list[100];
 
 static ZSB_TLS unsigned int region_parity;
 
+/* [ZSB BEGIN] Pure Lazy SMP: ancestor TT watch & in-flight busy avoidance */
+#ifndef ZSB_SMP_WATCH
+#define ZSB_SMP_WATCH  1
+#endif
+#ifndef ZSB_SMP_BUSY
+#define ZSB_SMP_BUSY   1
+#endif
+
+#define ZSB_MAX_WATCH  6
+
+static ZSB_TLS ZsbWatch zsb_watchlist[ZSB_MAX_WATCH];
+static ZSB_TLS int zsb_watch_count = 0;
+static ZSB_TLS int zsb_abort_id = -1;
+static ZSB_TLS int zsb_abort_eval = 0;
+static ZSB_TLS int zsb_abort_move = 0;
+static ZSB_TLS int zsb_next_watch_id = 1;
+static ZSB_TLS unsigned int zsb_watch_tick = 0;
+
+static int
+zsb_check_ancestors( void ) {
+#if ZSB_SMP_WATCH
+  int i;
+  int ev, mv;
+
+  /* [ZSB] Amortize TT watch scans: check every 16th call */
+  if ( ( ++zsb_watch_tick & 15u ) != 0u )
+    return 0;
+
+  for ( i = 0; i < zsb_watch_count; i++ ) {
+    if ( zsb_tt_watch_check( &zsb_watchlist[i], &ev, &mv ) ) {
+      zsb_abort_id = zsb_watchlist[i].id;
+      zsb_abort_eval = ev;
+      zsb_abort_move = mv;
+      return 1;
+    }
+  }
+#endif
+  return 0;
+}
+/* [ZSB END] */
+
 /* Pseudo-probabilities corresponding to the percentiles.
    These are taken from the normal distribution; to the percentile
    x corresponds the probability Pr(-x <= Y <= x) where Y is a N(0,1)
@@ -1270,6 +1311,14 @@ end_solve( BitBoard my_bits,
 	   int prevmove ) {
   int result;
 
+  /* [ZSB] Check watched ancestors on entry to 11-12 empty endgame subtrees */
+#if ZSB_SMP_WATCH
+  if ( (zsb_smp_threads > 1) && (empties >= 11) && (zsb_watch_count > 0) ) {
+    if ( zsb_check_ancestors() )
+      return 0;
+  }
+#endif
+
   if ( empties <= LOW_LEVEL_DEPTH )
     result = solve_parity( my_bits, opp_bits, alpha, beta, color, empties,
 			   discdiff, prevmove );
@@ -1358,12 +1407,28 @@ end_tree_search( int level,
   int threshold;
   int best_list_index, best_list_length;
   int best_list[4];
+  /* [ZSB] Pure Lazy SMP watch & deferred busy-move locals */
+  int my_watch_id = -1;
+  int did_push_watch = 0;
+  int did_enter_busy = 0;
+  int deferred_moves[64];
+  int deferred_count = 0;
+  int deferred_index = 0;
+  int in_deferred_pass = 0;
+  int ret_val = 0;
+  unsigned int busy_h1 = 0, busy_h2 = 0;
   HashEntry entry, mid_entry;
 #if CHECK_HASH_CODES
   unsigned int h1, h2;
 #endif
 #if USE_STABILITY
   int stability_bound;
+#endif
+
+  /* [ZSB] Early ancestor TT cutoff check before doing any work */
+#if ZSB_SMP_WATCH
+  if ( (zsb_smp_threads > 1) && (zsb_watch_count > 0) && zsb_check_ancestors() )
+    return 0;
 #endif
 
   if ( level == 0 ) {
@@ -1409,6 +1474,11 @@ end_tree_search( int level,
     prepare_to_solve( board );
     result = end_solve( my_bits, opp_bits, alpha, beta, side_to_move,
 			empties, disk_diff, previous_move );
+
+#if ZSB_SMP_WATCH
+    if ( zsb_abort_id >= 0 )
+      return 0;
+#endif
 
     pv_depth[level] = level + 1;
     pv[level][level] = best_move;
@@ -1586,15 +1656,44 @@ end_tree_search( int level,
 	}
       }
 
+  /* [ZSB BEGIN] Register ancestor TT watch & in-flight busy position */
+  if ( (zsb_smp_threads > 1) && use_hash ) {
+#if ZSB_SMP_WATCH
+    if ( (remains >= 13) && (zsb_watch_count < ZSB_MAX_WATCH) ) {
+      my_watch_id = zsb_next_watch_id++;
+      if ( zsb_next_watch_id > 30000 )
+        zsb_next_watch_id = 1;
+      zsb_tt_watch_init( &zsb_watchlist[zsb_watch_count], ENDGAME_MODE,
+                         alpha, beta, remains, selectivity, my_watch_id );
+      zsb_watch_count++;
+      did_push_watch = 1;
+    }
+#endif
+#if ZSB_SMP_BUSY
+    if ( remains >= 14 ) {
+      busy_h1 = hash1;
+      busy_h2 = hash2;
+      zsb_busy_enter( busy_h1, busy_h2 );
+      did_enter_busy = 1;
+    }
+#endif
+  }
+  /* [ZSB END] */
+
   for ( move_index = 0, best_list_index = 0; TRUE;
 	move_index++, best_list_index++ ) {
     int child_selective_cutoff;
     BitBoard new_my_bits;
     BitBoard new_opp_bits;
 
+    /* [ZSB] Consume deferred busy moves after non-busy candidates finish */
+    if ( in_deferred_pass ) {
+      if ( deferred_index >= deferred_count )
+        break;
+      move = deferred_moves[deferred_index++];
+    }
     /* Use results of shallow searches to determine the move order */
-
-    if ( (best_list_index < best_list_length) ) {
+    else if ( (best_list_index < best_list_length) ) {
       move = best_list[best_list_index];
       move_count[disks_played]++;
     }
@@ -1689,9 +1788,16 @@ end_tree_search( int level,
 	}
       }
 
-      if ( move_index == move_count[disks_played] )
-	break;
-      move = select_move( move_index, move_count[disks_played] );
+      if ( move_index == move_count[disks_played] ) {
+	if ( deferred_index < deferred_count ) {
+	  in_deferred_pass = 1;
+	  move = deferred_moves[deferred_index++];
+	}
+	else
+	  break;
+      }
+      else
+	move = select_move( move_index, move_count[disks_played] );
     }
 
     node_val = counter_value( &nodes );
@@ -1706,8 +1812,10 @@ end_tree_search( int level,
 
       /* Check for events */
       handle_event( TRUE, FALSE, TRUE );
-      if ( is_panic_abort() || force_return )
-	return SEARCH_ABORT;
+      if ( is_panic_abort() || force_return ) {
+	ret_val = SEARCH_ABORT;
+	goto zsb_exit;
+      }
     }
 
     if ( (level == 0) && !get_ponder_move() ) {
@@ -1717,6 +1825,19 @@ end_tree_search( int level,
     }
 
     (void) make_move( side_to_move, move, use_hash );
+
+    /* [ZSB] Pure Lazy SMP: defer child positions currently searched by other threads */
+#if ZSB_SMP_BUSY
+    if ( !in_deferred_pass && (zsb_smp_threads > 1) && use_hash && (remains >= 14) &&
+         ( !first || ( (zsb_thread_id > 0) && (level <= 3) ) ) &&
+         ( deferred_count < 64 ) &&
+         zsb_busy_check( hash1, hash2 ) ) {
+      unmake_move( side_to_move, move );
+      deferred_moves[deferred_count++] = move;
+      continue;
+    }
+#endif
+
     (void) TestFlips_wrapper( move, my_bits, opp_bits );
     new_my_bits = bb_flips;
     FULL_ANDNOT( new_opp_bits, opp_bits, bb_flips );
@@ -1774,8 +1895,18 @@ end_tree_search( int level,
 
     unmake_move( side_to_move, move );
 
-    if ( is_panic_abort() || force_return )
-      return SEARCH_ABORT;
+    /* [ZSB] Unwind immediately on ancestor TT cutoff without writing TT */
+#if ZSB_SMP_WATCH
+    if ( zsb_abort_id >= 0 ) {
+      ret_val = 0;
+      goto zsb_exit;
+    }
+#endif
+
+    if ( is_panic_abort() || force_return ) {
+      ret_val = SEARCH_ABORT;
+      goto zsb_exit;
+    }
 
     /* [ZSB BEGIN] Cross-thread TT cutoff propagation (exact or tighter selectivity) */
     if ( (zsb_smp_threads > 1) && use_hash && (remains >= 13) ) {
@@ -1789,13 +1920,15 @@ end_tree_search( int level,
 	     (tt_check.eval >= beta) ) {
 	  if ( level == 0 )
 	    best_end_root_move = tt_check.move[0];
-	  return tt_check.eval;
+	  ret_val = tt_check.eval;
+	  goto zsb_exit;
 	}
 	if ( (tt_check.flags & (EXACT_VALUE | UPPER_BOUND)) &&
 	     (tt_check.eval <= alpha) ) {
 	  if ( level == 0 )
 	    best_end_root_move = tt_check.move[0];
-	  return tt_check.eval;
+	  ret_val = tt_check.eval;
+	  goto zsb_exit;
 	}
       }
     }
@@ -1833,7 +1966,8 @@ end_tree_search( int level,
 	add_hash_extended( ENDGAME_MODE, best, best_list,
 			   ENDGAME_SCORE | LOWER_BOUND, remains,
 			   *selective_cutoff ? selectivity : 0 );
-      return best;
+      ret_val = best;
+      goto zsb_exit;
     }
 
     if ( (best_list_index >= best_list_length) && !update_pv &&
@@ -1859,7 +1993,8 @@ end_tree_search( int level,
       add_hash_extended( ENDGAME_MODE, best, best_list, flags, remains,
 			 *selective_cutoff ? selectivity : 0 );
     }
-    return best;
+    ret_val = best;
+    goto zsb_exit;
   }
   else if ( void_legal ) {
     if ( use_hash ) {
@@ -1875,7 +2010,14 @@ end_tree_search( int level,
       hash1 ^= hash_flip_color1;
       hash2 ^= hash_flip_color2;
     }
-    return curr_val;
+#if ZSB_SMP_WATCH
+    if ( zsb_abort_id >= 0 ) {
+      ret_val = 0;
+      goto zsb_exit;
+    }
+#endif
+    ret_val = curr_val;
+    goto zsb_exit;
   }
   else {
     pv_depth[level] = level;
@@ -1883,12 +2025,30 @@ end_tree_search( int level,
     opp_discs = piece_count[OPP( side_to_move )][disks_played];
     disk_diff = my_discs - opp_discs;
     if ( my_discs > opp_discs )
-      return 64 - 2 * opp_discs;
+      ret_val = 64 - 2 * opp_discs;
     else if ( my_discs == opp_discs )
-      return 0;
+      ret_val = 0;
     else
-      return -(64 - 2 * my_discs);
+      ret_val = -(64 - 2 * my_discs);
   }
+
+zsb_exit:
+  /* [ZSB BEGIN] Always unwind in-flight busy entry and ancestor watch */
+  if ( did_enter_busy )
+    zsb_busy_leave( busy_h1, busy_h2 );
+  if ( did_push_watch ) {
+    zsb_watch_count--;
+#if ZSB_SMP_WATCH
+    if ( zsb_abort_id == my_watch_id ) {
+      zsb_abort_id = -1;
+      if ( level == 0 )
+        best_end_root_move = zsb_abort_move;
+      return zsb_abort_eval;
+    }
+#endif
+  }
+  return ret_val;
+  /* [ZSB END] */
 }
 
 
@@ -2072,6 +2232,8 @@ end_game( int side_to_move,
   }
 
   last_panic_check = 0.0;
+  zsb_watch_count = 0;
+  zsb_abort_id = -1;
   solve_status = UNKNOWN;
   old_eval = 0;
 

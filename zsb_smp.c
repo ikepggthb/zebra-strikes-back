@@ -232,6 +232,7 @@ zsb_end_solve_smp( const int *root_board, int side_to_move,
   zsb_smp_threads = threads;
   zsb_thread_id = 0;
   force_return = 0;
+  zsb_busy_clear();
 
   if ( threads == 1 ) {
     EvaluationType eval_info;

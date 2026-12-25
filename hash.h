@@ -18,6 +18,7 @@
 
 
 
+#include <stdint.h>
 #include "constant.h"
 #include "macros.h"
 
@@ -138,6 +139,37 @@ add_hash_extended( int reverse_mode,
 
 void REGPARM(2)
 find_hash( HashEntry *entry, int reverse_mode );
+
+/* [ZSB BEGIN] Lock-free TT watch & in-flight busy table for pure Lazy SMP */
+typedef struct {
+  const void *bucket;
+  uint64_t    key64;
+  int         alpha;
+  int         beta;
+  short       draft;
+  short       selectivity;
+  short       id;
+} ZsbWatch;
+
+void
+zsb_tt_watch_init( ZsbWatch *w, int reverse_mode, int alpha, int beta,
+                   int draft, int selectivity, int id );
+
+int
+zsb_tt_watch_check( const ZsbWatch *w, int *out_eval, int *out_move );
+
+void
+zsb_busy_clear( void );
+
+void
+zsb_busy_enter( unsigned int code1, unsigned int code2 );
+
+void
+zsb_busy_leave( unsigned int code1, unsigned int code2 );
+
+int
+zsb_busy_check( unsigned int code1, unsigned int code2 );
+/* [ZSB END] */
 
 
 

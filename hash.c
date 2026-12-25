@@ -502,3 +502,143 @@ find_hash( HashEntry *entry, int reverse_mode ) {
   entry->move[2] = 0;
   entry->move[3] = 0;
 }
+
+
+
+/* [ZSB BEGIN] Lock-free TT bucket watch & in-flight busy table for pure Lazy SMP */
+
+#define ZSB_BUSY_BITS  13
+#define ZSB_BUSY_SIZE  ( 1u << ZSB_BUSY_BITS )
+#define ZSB_BUSY_MASK  ( ZSB_BUSY_SIZE - 1u )
+
+static _Atomic uint64_t zsb_busy_table[ZSB_BUSY_SIZE];
+
+
+
+/*
+   ZSB_TT_WATCH_INIT
+   Captures the 4-way TT bucket pointer and XOR verification key for
+   the current board position so ancestors can be re-checked with a
+   single 64-byte cache-line scan.
+*/
+
+void
+zsb_tt_watch_init( ZsbWatch *w, int reverse_mode, int alpha, int beta,
+                   int draft, int selectivity, int id ) {
+  unsigned int code1, code2;
+  unsigned int base;
+
+  if ( reverse_mode ) {
+    code1 = hash2 ^ hash_trans2;
+    code2 = hash1 ^ hash_trans1;
+  }
+  else {
+    code1 = hash1 ^ hash_trans1;
+    code2 = hash2 ^ hash_trans2;
+  }
+
+  base = code1 & ( hash_mask & ~( ZSB_TT_WAYS - 1 ) );
+  w->bucket = (const void *)&zsb_tt_table[base];
+  w->key64 = ( (uint64_t)code1 << 32 ) | (uint64_t)code2;
+  w->alpha = alpha;
+  w->beta = beta;
+  w->draft = (short)draft;
+  w->selectivity = (short)selectivity;
+  w->id = (short)id;
+}
+
+
+
+/*
+   ZSB_TT_WATCH_CHECK
+   Checks whether another thread has stored a valid cutoff (beta fail-high,
+   alpha fail-low, or exact score) in the watched 4-way bucket.
+*/
+
+int
+zsb_tt_watch_check( const ZsbWatch *w, int *out_eval, int *out_move ) {
+  const ZsbTTSlot *bucket = (const ZsbTTSlot *)w->bucket;
+  uint64_t key64 = w->key64;
+  int i;
+
+  for ( i = 0; i < ZSB_TT_WAYS; i++ ) {
+    uint64_t kd = atomic_load_explicit( &bucket[i].key_xor_data,
+                                        memory_order_relaxed );
+    uint64_t d  = atomic_load_explicit( &bucket[i].data,
+                                        memory_order_relaxed );
+    if ( ( kd ^ d ) == key64 ) {
+      int draft = (int)( ( d >> 48 ) & 0x3fu );
+      int sel   = (int)( ( d >> 54 ) & 0xfu );
+      int flags = (int)( ( d >> 58 ) & 0x3fu );
+      int eval;
+
+      if ( ( draft >= w->draft ) &&
+           ( sel <= w->selectivity ) &&
+           ( flags & ENDGAME_SCORE ) ) {
+        eval = (int)(int32_t)( d & 0xffffffffu );
+        if ( ( ( flags & ( EXACT_VALUE | LOWER_BOUND ) ) && ( eval >= w->beta ) ) ||
+             ( ( flags & ( EXACT_VALUE | UPPER_BOUND ) ) && ( eval <= w->alpha ) ) ) {
+          *out_eval = eval;
+          *out_move = (int)( ( d >> 32 ) & 0xffu );
+          return 1;
+        }
+      }
+      return 0;
+    }
+  }
+  return 0;
+}
+
+
+
+/*
+   ZSB_BUSY_CLEAR
+   Clears the advisory in-flight table before a new SMP search.
+*/
+
+void
+zsb_busy_clear( void ) {
+  unsigned int i;
+
+  for ( i = 0; i < ZSB_BUSY_SIZE; i++ )
+    atomic_store_explicit( &zsb_busy_table[i], 0, memory_order_relaxed );
+}
+
+
+
+/*
+   ZSB_BUSY_ENTER / ZSB_BUSY_LEAVE / ZSB_BUSY_CHECK
+   Advisory lock-free tracking of positions currently being searched.
+   LSB is forced to 1 so 0 unambiguously represents an empty slot.
+*/
+
+void
+zsb_busy_enter( unsigned int code1, unsigned int code2 ) {
+  unsigned int idx = ( code1 ^ code2 ) & ZSB_BUSY_MASK;
+  uint64_t key64 = ( ( (uint64_t)code1 << 32 ) | (uint64_t)code2 ) | 1ULL;
+
+  atomic_store_explicit( &zsb_busy_table[idx], key64, memory_order_relaxed );
+}
+
+
+
+void
+zsb_busy_leave( unsigned int code1, unsigned int code2 ) {
+  unsigned int idx = ( code1 ^ code2 ) & ZSB_BUSY_MASK;
+  uint64_t key64 = ( ( (uint64_t)code1 << 32 ) | (uint64_t)code2 ) | 1ULL;
+
+  if ( atomic_load_explicit( &zsb_busy_table[idx], memory_order_relaxed ) == key64 )
+    atomic_store_explicit( &zsb_busy_table[idx], 0, memory_order_relaxed );
+}
+
+
+
+int
+zsb_busy_check( unsigned int code1, unsigned int code2 ) {
+  unsigned int idx = ( code1 ^ code2 ) & ZSB_BUSY_MASK;
+  uint64_t key64 = ( ( (uint64_t)code1 << 32 ) | (uint64_t)code2 ) | 1ULL;
+
+  return atomic_load_explicit( &zsb_busy_table[idx], memory_order_relaxed ) == key64;
+}
+
+/* [ZSB END] */
