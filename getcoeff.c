@@ -1106,7 +1106,7 @@ pattern_evaluation( int side_to_move ) {
       return -(MIDGAME_WIN + 64);
   }
 
-  /* [ZSB BEGIN] Use Z-Embed evaluation when loaded */
+  /* [ZSB BEGIN] Use Z-Embed evaluation when loaded (single-perspective fast path) */
   if ( zsb_eval_is_loaded() )
     return zsb_eval_zebra_board( board, side_to_move );
   /* [ZSB END] */

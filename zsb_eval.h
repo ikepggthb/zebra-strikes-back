@@ -189,6 +189,9 @@ extern EvalModel g_zsb_model;
 int zsb_eval_zebra_init( const char *path );
 int zsb_eval_is_loaded( void );
 int zsb_eval_zebra_board( const int *zboard, int side_to_move );
+int zsb_eval_zebra_patterns( const int *z_row_pattern,
+                             int side_to_move,
+                             int empties );
 /* [ZSB END] */
 
 #endif /* ZSB_EVAL_H */

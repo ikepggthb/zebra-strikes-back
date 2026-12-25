@@ -502,40 +502,176 @@ zsb_eval( const EvalModel *m, const EvalState *st, uint64_t P, uint64_t O ) {
 /* [ZSB BEGIN] Original Zebra bridge (plugs Z-Embed into Zebra's getcoeff.c) */
 EvalModel g_zsb_model;
 
+/* 13 KB L1-resident lookup: Zebra base-3 row_pattern -> 8-bit disc mask.
+   Zebra encoding: EMPTY_PATTERN=0, BLACK_PATTERN=1, WHITE_PATTERN=2. */
+static uint8_t zsb_pat8_to_black[6561];
+static uint8_t zsb_pat8_to_white[6561];
+
+
+/*
+   ZSB_INIT_PAT8_TABLES
+   [ZSB] Builds direct lookup tables from Zebra's base-3 row_pattern[0..7]
+   encoding to 8-bit Black/White bitboard row bytes.
+*/
+
+static void
+zsb_init_pat8_tables( void ) {
+  int pat, i, t, d;
+  uint8_t bm, wm;
+
+  for ( pat = 0; pat < 6561; pat++ ) {
+    t = pat;
+    bm = 0;
+    wm = 0;
+    for ( i = 0; i < 8; i++ ) {
+      d = t % 3;
+      t /= 3;
+      if ( d == 1 )
+        bm |= (uint8_t)( 1u << i );
+      else if ( d == 2 )
+        wm |= (uint8_t)( 1u << i );
+    }
+    zsb_pat8_to_black[pat] = bm;
+    zsb_pat8_to_white[pat] = wm;
+  }
+}
+
+
+/*
+   ZSB_EVAL_ZEBRA_INIT
+   [ZSB] Initializes pattern geometry, row_pattern lookup tables, and loads
+   the Z-Embed model file.
+*/
+
 int
 zsb_eval_zebra_init( const char *path ) {
-    zsb_eval_init_tables();
-    if ( !path || !path[0] )
-        path = "data/zsb_eval.bin";
-    if ( !zsb_eval_load( &g_zsb_model, path ) )
-        return -1;
-    return 0;
+  zsb_eval_init_tables();
+  zsb_init_pat8_tables();
+  if ( !path || !path[0] )
+    path = "data/zsb_eval.bin";
+  if ( !zsb_eval_load( &g_zsb_model, path ) )
+    return -1;
+  return 0;
 }
+
+
+/*
+   ZSB_EVAL_IS_LOADED
+   [ZSB] Returns non-zero if a Z-Embed evaluation model is loaded.
+*/
 
 int
 zsb_eval_is_loaded( void ) {
-    return g_zsb_model.loaded;
+  return g_zsb_model.loaded;
 }
+
+
+/*
+   ZSB_EVAL_SINGLE_PERSPECTIVE
+   [ZSB] Computes only the side-to-move perspective indices (idx[0]),
+   avoiding half of the work performed by zsb_eval_state_set().
+*/
+
+static void
+zsb_eval_single_perspective( uint32_t idx[ZSB_NUM_PAT_INST],
+                             uint64_t P,
+                             uint64_t O ) {
+  uint64_t b;
+  int sq, n, i;
+  const PatUpdate *u;
+  uint32_t p3;
+
+  memset( idx, 0, ZSB_NUM_PAT_INST * sizeof( uint32_t ) );
+
+  b = P;
+  while ( b ) {
+    sq = zsb_pop_lsb( &b );
+    n = zsb_sq_update_count[sq];
+    u = zsb_sq_updates[sq];
+    for ( i = 0; i < n; i++ ) {
+      p3 = u[i].pow3;
+      idx[u[i].inst] += p3 + p3;
+    }
+  }
+
+  b = O;
+  while ( b ) {
+    sq = zsb_pop_lsb( &b );
+    n = zsb_sq_update_count[sq];
+    u = zsb_sq_updates[sq];
+    for ( i = 0; i < n; i++ ) {
+      idx[u[i].inst] += u[i].pow3;
+    }
+  }
+}
+
+
+/*
+   ZSB_EVAL_ZEBRA_PATTERNS
+   [ZSB] Fast Z-Embed evaluation directly from Zebra's maintained
+   row_pattern[0..7] array (8 lookups -> P, O bitboards).
+*/
+
+int
+zsb_eval_zebra_patterns( const int *z_row_pattern,
+                         int side_to_move,
+                         int empties ) {
+  uint64_t B = 0ULL;
+  uint64_t W = 0ULL;
+  uint64_t P, O;
+  int r, my_mob, opp_mob;
+  EvalState st;
+
+  for ( r = 0; r < 8; r++ ) {
+    int rp = z_row_pattern[r];
+    B |= (uint64_t)zsb_pat8_to_black[rp] << ( r << 3 );
+    W |= (uint64_t)zsb_pat8_to_white[rp] << ( r << 3 );
+  }
+
+  /* Zebra: BLACKSQ=0, WHITESQ=2 */
+  if ( side_to_move == 0 ) {
+    P = B;
+    O = W;
+  }
+  else {
+    P = W;
+    O = B;
+  }
+
+  zsb_eval_single_perspective( st.idx[0], P, O );
+  st.side = 0;
+  my_mob  = zsb_popcount64( zsb_gen_moves( P, O ) );
+  opp_mob = zsb_popcount64( zsb_gen_moves( O, P ) );
+
+  return zsb_eval_full( &g_zsb_model, &st, P, O, my_mob, opp_mob, empties );
+}
+
+
+/*
+   ZSB_EVAL_ZEBRA_BOARD
+   [ZSB] Evaluates a Zebra board array (fallback when row_pattern is unavailable).
+*/
 
 int
 zsb_eval_zebra_board( const int *zboard, int side_to_move ) {
-    uint64_t P = 0, O = 0;
-    int r, c;
-    int opp = ( side_to_move == 2 ) ? 0 : 2; /* Zebra: BLACKSQ=0, EMPTY=1, WHITESQ=2 */
+  uint64_t P = 0ULL, O = 0ULL;
+  int r, c;
+  int opp = ( side_to_move == 2 ) ? 0 : 2;
+  EvalState st;
 
-    for ( r = 0; r < 8; r++ ) {
-        for ( c = 0; c < 8; c++ ) {
-            int sq = ( r << 3 ) | c;
-            int v = zboard[10 * ( r + 1 ) + ( c + 1 )];
-            if ( v == side_to_move )
-                P |= 1ULL << sq;
-            else if ( v == opp )
-                O |= 1ULL << sq;
-        }
+  for ( r = 0; r < 8; r++ ) {
+    for ( c = 0; c < 8; c++ ) {
+      int sq = ( r << 3 ) | c;
+      int v = zboard[10 * ( r + 1 ) + ( c + 1 )];
+      if ( v == side_to_move )
+        P |= 1ULL << sq;
+      else if ( v == opp )
+        O |= 1ULL << sq;
     }
+  }
 
-    EvalState st;
-    zsb_eval_state_set( &st, P, O );
-    return zsb_eval( &g_zsb_model, &st, P, O );
+  zsb_eval_single_perspective( st.idx[0], P, O );
+  st.side = 0;
+  return zsb_eval( &g_zsb_model, &st, P, O );
 }
 /* [ZSB END] */

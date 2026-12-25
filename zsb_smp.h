@@ -22,6 +22,11 @@
 #define ZSB_SMP_H
 
 #include <stdint.h>
+#include "macros.h"
+
+/* [ZSB] Active Lazy SMP thread count and calling thread ID (0 = main). */
+extern int zsb_smp_threads;
+extern ZSB_TLS int zsb_thread_id;
 
 /*
    ZSB_SOLVE_OBF_FILE

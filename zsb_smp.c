@@ -48,6 +48,11 @@
 
 
 
+/* [ZSB] Active Lazy SMP thread count and calling thread ID (0 = main). */
+int zsb_smp_threads = 1;
+ZSB_TLS int zsb_thread_id = 0;
+
+
 /*
    ZSB_NOW_SEC
    [ZSB] Monotonic wall-clock timer in seconds.
@@ -184,6 +189,7 @@ zsb_smp_worker( void *arg ) {
   ZsbWorkerArgs *wa = (ZsbWorkerArgs *)arg;
   EvaluationType eval_info;
 
+  zsb_thread_id = wa->thread_id;
   zsb_init_thread_board( wa->root_board, wa->side_to_move );
   set_output_mode( FALSE );
 
@@ -221,6 +227,8 @@ zsb_end_solve_smp( const int *root_board, int side_to_move,
   if ( threads > 64 )
     threads = 64;
 
+  zsb_smp_threads = threads;
+  zsb_thread_id = 0;
   force_return = 0;
 
   if ( threads == 1 ) {

@@ -44,6 +44,7 @@
 #include "texts.h"
 #include "timer.h"
 #include "unflip.h"
+#include "zsb_smp.h"
 
 
 
@@ -344,18 +345,19 @@ solve_two_empty( BitBoard my_bits,
     }
     else {
 #endif
-      flipped = CountFlips_bitboard[sq2 - 11]( opp_bits.high & ~bb_flips.high, opp_bits.low & ~bb_flips.low );
+      /* [ZSB] Direct 64-bit BMI2 last_flip (2 KB L1d table, portable fallback) */
+      flipped = zsb_count_last_flip( zsb_sq_to_64[sq2], opp_bits.u64 & ~bb_flips.u64 );
       if ( flipped != 0 )
 	ev -= 2 * flipped;
       else {  /* He passes, check if SQ2 is feasible for me */
 	if ( ev >= 0 ) {  /* I'm ahead, so EV will increase by at least 2 */
 	  ev += 2;
 	  if ( ev < beta )  /* Only bother if not certain fail-high */
-	    ev += 2 * CountFlips_bitboard[sq2 - 11]( bb_flips.high, bb_flips.low );
+	    ev += 2 * zsb_count_last_flip( zsb_sq_to_64[sq2], bb_flips.u64 );
 	}
 	else {
 	  if ( ev < beta ) {  /* Only bother if not fail-high already */
-	    flipped = CountFlips_bitboard[sq2 - 11]( bb_flips.high, bb_flips.low );
+	    flipped = zsb_count_last_flip( zsb_sq_to_64[sq2], bb_flips.u64 );
 	    if ( flipped != 0 )  /* SQ2 feasible for me, game over */
 	      ev += 2 * (flipped + 1);
 	    /* ELSE: SQ2 will end up empty, game over */
@@ -405,18 +407,19 @@ solve_two_empty( BitBoard my_bits,
     }
     else {
 #endif
-      flipped = CountFlips_bitboard[sq1 - 11]( opp_bits.high & ~bb_flips.high, opp_bits.low & ~bb_flips.low );
+      /* [ZSB] Direct 64-bit BMI2 last_flip (2 KB L1d table, portable fallback) */
+      flipped = zsb_count_last_flip( zsb_sq_to_64[sq1], opp_bits.u64 & ~bb_flips.u64 );
       if ( flipped != 0 )  /* SQ1 feasible for him, game over */
 	ev -= 2 * flipped;
       else {  /* He passes, check if SQ1 is feasible for me */
 	if ( ev >= 0 ) {  /* I'm ahead, so EV will increase by at least 2 */
 	  ev += 2;
 	  if ( ev < beta )  /* Only bother if not certain fail-high */
-	    ev += 2 * CountFlips_bitboard[sq1 - 11]( bb_flips.high, bb_flips.low );
+	    ev += 2 * zsb_count_last_flip( zsb_sq_to_64[sq1], bb_flips.u64 );
 	}
 	else {
 	  if ( ev < beta ) {  /* Only bother if not fail-high already */
-	    flipped = CountFlips_bitboard[sq1 - 11]( bb_flips.high, bb_flips.low );
+	    flipped = zsb_count_last_flip( zsb_sq_to_64[sq1], bb_flips.u64 );
 	    if ( flipped != 0 )  /* SQ1 feasible for me, game over */
 	      ev += 2 * (flipped + 1);
 	    /* ELSE: SQ1 will end up empty, game over */
@@ -1038,6 +1041,10 @@ solve_parity_hash_high( BitBoard my_bits,
 
       goodness[moves] -= weighted_mobility( new_opp_bits, bb_flips );
 
+      /* [ZSB] Subtle Lazy SMP helper move-order diversity */
+      if ( (zsb_thread_id > 0) && (empties >= 10) )
+	goodness[moves] += ( ( sq * 7 + zsb_thread_id * 13 ) & 31 );
+
       if ( goodness[moves] > best_value ) {
 	best_value = goodness[moves];
 	best_index = moves;
@@ -1191,6 +1198,28 @@ solve_parity_hash_high( BitBoard my_bits,
       }
       best_sq = sq;
     }
+
+    /* [ZSB BEGIN] Cross-thread TT cutoff propagation (exact domain, no TT write) */
+    if ( (zsb_smp_threads > 1) && (empties >= 10) ) {
+      HashEntry tt_check;
+
+      find_hash( &tt_check, ENDGAME_MODE );
+      if ( (tt_check.draft >= empties) &&
+	   (tt_check.selectivity == 0) &&
+	   (tt_check.flags & ENDGAME_SCORE) ) {
+	if ( (tt_check.flags & (EXACT_VALUE | LOWER_BOUND)) &&
+	     (tt_check.eval >= beta) ) {
+	  best_move = tt_check.move[0];
+	  return tt_check.eval;
+	}
+	if ( (tt_check.flags & (EXACT_VALUE | UPPER_BOUND)) &&
+	     (tt_check.eval <= alpha) ) {
+	  best_move = tt_check.move[0];
+	  return tt_check.eval;
+	}
+      }
+    }
+    /* [ZSB END] */
   }
 
   best_move = best_sq;
