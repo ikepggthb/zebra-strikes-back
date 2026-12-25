@@ -1705,7 +1705,8 @@ end_tree_search( int level,
     /* Check for endgame hash table move */
 
     find_hash( &entry, ENDGAME_MODE );
-    if ( (entry.draft == remains) &&
+    /* [ZSB] Accept deeper-draft TT entries for endgame cutoffs */
+    if ( (entry.draft >= remains) &&
 	 (entry.selectivity <= selectivity) &&
 	 valid_move( entry.move[0], side_to_move ) &&
 	 (entry.flags & ENDGAME_SCORE) &&
@@ -1836,7 +1837,7 @@ end_tree_search( int level,
 
           find_hash( &etc_entry, ENDGAME_MODE );
 	  if ( (etc_entry.flags & ENDGAME_SCORE) &&
-	       (etc_entry.draft == empties - 1) &&
+	       (etc_entry.draft >= empties - 1) &&
 	       (etc_entry.selectivity <= selectivity) &&
 	       (etc_entry.flags & (UPPER_BOUND | EXACT_VALUE)) &&
 	       (etc_entry.eval <= -beta) ) {
@@ -1938,7 +1939,7 @@ end_tree_search( int level,
 
               find_hash( &etc_entry, ENDGAME_MODE );
 	      if ( (etc_entry.flags & ENDGAME_SCORE) &&
-		   (etc_entry.draft == empties - 1) ) {
+		   (etc_entry.draft >= empties - 1) ) {
 		curr_val += 384;
 		if ( etc_entry.selectivity <= selectivity ) {
 		  if ( (etc_entry.flags & (UPPER_BOUND | EXACT_VALUE)) &&

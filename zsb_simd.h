@@ -321,9 +321,15 @@ zsb_flip_avx2( int sq64, uint64_t P, uint64_t O ) {
    Returns 0 if sq64 is illegal; otherwise returns bitboard of flipped discs.
 */
 
+#ifndef ZSB_USE_BMI2_FLIP
+#define ZSB_USE_BMI2_FLIP  1
+#endif
+
 ZSB_INLINE uint64_t
 zsb_flip( int sq64, uint64_t P, uint64_t O ) {
-#if ZSB_HAS_AVX2
+#if ZSB_USE_BMI2_FLIP && ZSB_HAS_BMI2
+  return zsb_flip_bmi2( sq64, P, O );
+#elif ZSB_HAS_AVX2
   return zsb_flip_avx2( sq64, P, O );
 #elif ZSB_HAS_BMI2
   return zsb_flip_bmi2( sq64, P, O );
