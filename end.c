@@ -787,10 +787,10 @@ solve_parity_hash( BitBoard my_bits,
 
   INCREMENT_COUNTER( nodes );
 
+  /* [ZSB] Allow draft >= empties and skip redundant valid_move() on sound TT bound */
   find_hash( &entry, ENDGAME_MODE );
-  if ( (entry.draft == empties) &&
+  if ( (entry.draft >= empties) &&
        (entry.selectivity == 0) &&
-       valid_move( entry.move[0], color ) &&
        (entry.flags & ENDGAME_SCORE) &&
        ((entry.flags & EXACT_VALUE) ||
 	((entry.flags & LOWER_BOUND) && entry.eval >= beta) ||
@@ -978,17 +978,22 @@ solve_parity_hash_high( BitBoard my_bits,
   int sq, old_sq, best_sq = 0;
   int move_order[64];
   int goodness[64];
+  /* [ZSB] Cache legal-move bitboards and flip counts to avoid double flip */
+  BitBoard cached_my[64], cached_opp[64];
+  int cached_flips[64];
   unsigned int diff1, diff2;
   HashEntry entry;
 
   INCREMENT_COUNTER( nodes );
 
+  /* [ZSB BEGIN] Fix missing hash_move assignment & allow draft >= empties */
   hash_move = -1;
   find_hash( &entry, ENDGAME_MODE );
-  if ( entry.draft == empties ) {
-    if ( (entry.selectivity == 0) &&
+  if ( entry.draft != NO_HASH_MOVE ) {
+    hash_move = entry.move[0];
+    if ( (entry.draft >= empties) &&
+	 (entry.selectivity == 0) &&
 	 (entry.flags & ENDGAME_SCORE) &&
-	 valid_move( entry.move[0], color ) &&
 	 ((entry.flags & EXACT_VALUE) ||
 	  ((entry.flags & LOWER_BOUND) && entry.eval >= beta) ||
 	  ((entry.flags & UPPER_BOUND) && entry.eval <= alpha)) ) {
@@ -996,6 +1001,7 @@ solve_parity_hash_high( BitBoard my_bits,
       return entry.eval;
     }
   }
+  /* [ZSB END] */
 
   /* Check for stability cutoff */
 
@@ -1037,7 +1043,7 @@ solve_parity_hash_high( BitBoard my_bits,
 	parity = 0;
       goodness[moves] = move_bonus[parity][sq];
       if ( sq == hash_move )
-	goodness[moves] += 128;
+	goodness[moves] += 16384;
 
       goodness[moves] -= weighted_mobility( new_opp_bits, bb_flips );
 
@@ -1055,6 +1061,9 @@ solve_parity_hash_high( BitBoard my_bits,
 
       end_move_list[old_sq].succ = sq;
       move_order[moves] = sq;
+      cached_my[moves] = bb_flips;
+      cached_opp[moves] = new_opp_bits;
+      cached_flips[moves] = flipped;
       moves++;
     }
   }
@@ -1134,6 +1143,9 @@ solve_parity_hash_high( BitBoard my_bits,
 
   move_order[best_index] = move_order[0];
   goodness[best_index] = goodness[0];
+  cached_my[best_index] = cached_my[0];
+  cached_opp[best_index] = cached_opp[0];
+  cached_flips[best_index] = cached_flips[0];
 
   for ( i = 1; i < moves; i++ ) {
     int j;
@@ -1149,8 +1161,13 @@ solve_parity_hash_high( BitBoard my_bits,
     move_order[best_index] = move_order[i];
     goodness[best_index] = goodness[i];
 
-    flipped = TestFlips_wrapper( sq, my_bits, opp_bits );
-    FULL_ANDNOT( new_opp_bits, opp_bits, bb_flips );
+    /* [ZSB] Reuse cached bitboards & flip count (eliminates double TestFlips) */
+    bb_flips = cached_my[best_index];
+    new_opp_bits = cached_opp[best_index];
+    flipped = cached_flips[best_index];
+    cached_my[best_index] = cached_my[i];
+    cached_opp[best_index] = cached_opp[i];
+    cached_flips[best_index] = cached_flips[i];
 
     (void) DoFlips_hash( sq, color );
     board[sq] = color;
@@ -1658,6 +1675,13 @@ end_tree_search( int level,
 	    }
 
 	    unmake_move( side_to_move, move );
+	    /* [ZSB] Lazy SMP helper diversity at high depths */
+	    if ( (zsb_thread_id > 0) && (remains >= 13) ) {
+	      if ( level == 0 )
+		curr_val += ( ( move * 37 + zsb_thread_id * 101 ) & 1023 );
+	      else
+		curr_val += ( ( move * 11 + zsb_thread_id * 17 ) & 63 );
+	    }
 	    evals[disks_played][move] = curr_val;
 	    move_list[disks_played][move_count[disks_played]] = move;
 	    move_count[disks_played]++;
@@ -1752,6 +1776,30 @@ end_tree_search( int level,
 
     if ( is_panic_abort() || force_return )
       return SEARCH_ABORT;
+
+    /* [ZSB BEGIN] Cross-thread TT cutoff propagation in end_tree_search() */
+    if ( (zsb_smp_threads > 1) && use_hash && (selectivity == 0) && (remains >= 13) ) {
+      HashEntry tt_check;
+
+      find_hash( &tt_check, ENDGAME_MODE );
+      if ( (tt_check.draft >= remains) &&
+	   (tt_check.selectivity == 0) &&
+	   (tt_check.flags & ENDGAME_SCORE) ) {
+	if ( (tt_check.flags & (EXACT_VALUE | LOWER_BOUND)) &&
+	     (tt_check.eval >= beta) ) {
+	  if ( level == 0 )
+	    best_end_root_move = tt_check.move[0];
+	  return tt_check.eval;
+	}
+	if ( (tt_check.flags & (EXACT_VALUE | UPPER_BOUND)) &&
+	     (tt_check.eval <= alpha) ) {
+	  if ( level == 0 )
+	    best_end_root_move = tt_check.move[0];
+	  return tt_check.eval;
+	}
+      }
+    }
+    /* [ZSB END] */
 
     if ( (level == 0) && !get_ponder_move() ) {  /* Output some stats */
       if ( update_pv ) {

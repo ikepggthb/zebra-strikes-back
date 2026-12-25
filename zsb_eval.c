@@ -438,6 +438,9 @@ eval_fm_head( const EvalModel *m, int estage, const uint32_t *idx ) {
 
 
 
+/* [ZSB] When non-zero, skip the Z-Embed MLP/FM residual head (fast ordering). */
+static int g_zsb_fast_linear = 0;
+
 /*
    ZSB_EVAL_FULL
    [Zebra-derived / ZSB] Evaluates the board in 1/128-stone units from the
@@ -467,8 +470,8 @@ zsb_eval_full( const EvalModel *m, const EvalState *st,
     score += m->mob_w[stage][mob_idx];
     score += m->disc_w[stage][disc_idx];
 
-    /* [ZSB] Optional Z-Embed nonlinear residual head */
-    if (m->has_embed) {
+    /* [ZSB] Optional Z-Embed nonlinear residual head (skipped in fast linear mode) */
+    if (m->has_embed && !g_zsb_fast_linear) {
         int estage = stage / (ZSB_NUM_STAGES / ZSB_EMB_STAGES);
         if (estage >= ZSB_EMB_STAGES) estage = ZSB_EMB_STAGES - 1;
         if (m->mode == ZSB_EVAL_MODE_MLP) {
@@ -501,6 +504,17 @@ zsb_eval( const EvalModel *m, const EvalState *st, uint64_t P, uint64_t O ) {
 
 /* [ZSB BEGIN] Original Zebra bridge (plugs Z-Embed into Zebra's getcoeff.c) */
 EvalModel g_zsb_model;
+
+
+/*
+   ZSB_EVAL_SET_FAST_LINEAR
+   [ZSB] Toggles fast linear-only evaluation (skips Z-Embed MLP/FM head).
+*/
+
+void
+zsb_eval_set_fast_linear( int enable ) {
+  g_zsb_fast_linear = enable ? 1 : 0;
+}
 
 /* 13 KB L1-resident lookup: Zebra base-3 row_pattern -> 8-bit disc mask.
    Zebra encoding: EMPTY_PATTERN=0, BLACK_PATTERN=1, WHITE_PATTERN=2. */
@@ -654,24 +668,67 @@ zsb_eval_zebra_patterns( const int *z_row_pattern,
 
 int
 zsb_eval_zebra_board( const int *zboard, int side_to_move ) {
-  uint64_t P = 0ULL, O = 0ULL;
+  uint64_t B = 0ULL, W = 0ULL;
+  uint64_t P, O;
   int r, c;
-  int opp = ( side_to_move == 2 ) ? 0 : 2;
-  EvalState st;
+  uint32_t idx[ZSB_NUM_PAT_INST];
 
+  /* [ZSB] Unrolled Zebra board[] -> (B, W) bitboard conversion (BLACKSQ=0, WHITESQ=2) */
   for ( r = 0; r < 8; r++ ) {
+    const int *row = zboard + 10 * ( r + 1 ) + 1;
+    uint64_t bm = 0ULL, wm = 0ULL;
     for ( c = 0; c < 8; c++ ) {
-      int sq = ( r << 3 ) | c;
-      int v = zboard[10 * ( r + 1 ) + ( c + 1 )];
-      if ( v == side_to_move )
-        P |= 1ULL << sq;
-      else if ( v == opp )
-        O |= 1ULL << sq;
+      int v = row[c];
+      uint64_t bit = 1ULL << c;
+      if ( v == 0 )
+        bm |= bit;
+      else if ( v == 2 )
+        wm |= bit;
     }
+    B |= bm << ( r << 3 );
+    W |= wm << ( r << 3 );
   }
 
-  zsb_eval_single_perspective( st.idx[0], P, O );
+  if ( side_to_move == 0 ) {
+    P = B;
+    O = W;
+  }
+  else {
+    P = W;
+    O = B;
+  }
+
+  zsb_eval_single_perspective( idx, P, O );
+
+  int my_mob  = zsb_popcount64( zsb_gen_moves( P, O ) );
+  int opp_mob = zsb_popcount64( zsb_gen_moves( O, P ) );
+  int empties = zsb_popcount64( ~( P | O ) );
+
+  if ( g_zsb_fast_linear ) {
+    int stage = 60 - empties;
+    int i, score, my_discs, opp_discs, mob_idx, disc_idx;
+    const int16_t *pw;
+
+    if ( stage < 0 ) stage = 0;
+    if ( stage >= ZSB_NUM_STAGES ) stage = ZSB_NUM_STAGES - 1;
+
+    pw = g_zsb_model.pat_w[stage];
+    score = g_zsb_model.bias[stage];
+    for ( i = 0; i < ZSB_NUM_PAT_INST; i++ )
+      score += pw[zsb_pat_offset[zsb_pat_type[i]] + idx[i]];
+
+    my_discs  = zsb_popcount64( P );
+    opp_discs = zsb_popcount64( O );
+    mob_idx   = clamp_i( 64 + my_mob - opp_mob, 0, 127 );
+    disc_idx  = clamp_i( 64 + my_discs - opp_discs, 0, 128 );
+    score += g_zsb_model.mob_w[stage][mob_idx];
+    score += g_zsb_model.disc_w[stage][disc_idx];
+    return clamp_i( score, -ZSB_EVAL_WIN + 1, ZSB_EVAL_WIN - 1 );
+  }
+
+  EvalState st;
+  memcpy( st.idx[0], idx, sizeof( idx ) );
   st.side = 0;
-  return zsb_eval( &g_zsb_model, &st, P, O );
+  return zsb_eval_full( &g_zsb_model, &st, P, O, my_mob, opp_mob, empties );
 }
 /* [ZSB END] */

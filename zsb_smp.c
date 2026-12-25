@@ -319,6 +319,8 @@ zsb_solve_obf_file( const char *obf_path,
   if ( zsb_eval_zebra_init( eval_path && eval_path[0] ? eval_path : "data/zsb_eval.bin" ) != 0 ) {
     fprintf( stderr, "[ZSB] Warning: could not load Z-Embed eval, trying coeffs2.bin\n" );
   }
+  /* [ZSB] Use fast linear head for shallow endgame move-ordering searches */
+  zsb_eval_set_fast_linear( 1 );
   init_coeffs();
 
   fp = fopen( obf_path, "r" );
