@@ -431,81 +431,49 @@ check_list( int empties ) {
 */
 
 static int
-solve_two_empty( BitBoard my_bits,
-		 BitBoard opp_bits,
+solve_two_empty( uint64_t my_bits,
+		 uint64_t opp_bits,
 		 int sq1,
 		 int sq2,
 		 int alpha,
 		 int beta,
 		 int disc_diff,
 		 int pass_legal ) {
-  // BitBoard new_opp_bits;
   int score = -INFINITE_EVAL;
+  uint64_t flips;
   int flipped;
   int ev;
 
   INCREMENT_COUNTER( nodes );
 
-  /* Overall strategy: Lazy evaluation whenever possible, i.e., don't
-     update bitboards until they are used. Also look at alpha and beta
-     in order to perform strength reduction: Feasibility testing is
-     faster than counting number of flips. */
+  /* [ZSB] Pure 64-bit register-only 2-empty solver (zero TLS bb_flips / coord map) */
+  flips = zsb_flip( sq1, my_bits, opp_bits );
+  if ( flips != 0 ) {  /* SQ1 feasible for me */
+    uint64_t new_my = my_bits | flips | ( 1ULL << sq1 );
+    uint64_t new_opp = opp_bits & ~flips;
 
-  /* Try the first of the two empty squares... */
-
-  flipped = TestFlips_wrapper( sq1, my_bits, opp_bits );
-  if ( flipped != 0 ) {  /* SQ1 feasible for me */
     INCREMENT_COUNTER( nodes );
-
+    flipped = zsb_popcount64( flips );
     ev = disc_diff + 2 * flipped;
 
-#if 0
-    FULL_ANDNOT( new_opp_bits, opp_bits, bb_flips );
-    if ( ev - 2 <= alpha ) { /* Fail-low if he can play SQ2 */
-      if ( ValidOneEmpty_bitboard[sq2]( new_opp_bits ) != 0 )
-	ev = alpha;
-      else {  /* He passes, check if SQ2 is feasible for me */
-	if ( ev >= 0 ) {  /* I'm ahead, so EV will increase by at least 2 */
-	  ev += 2;
-	  if ( ev < beta )  /* Only bother if not certain fail-high */
-	    ev += 2 * CountFlips_bitboard[sq2 - 11]( bb_flips.high, bb_flips.low );
-	}
-	else {
-	  if ( ev < beta ) {  /* Only bother if not fail-high already */
-	    flipped = CountFlips_bitboard[sq2 - 11]( bb_flips.high, bb_flips.low );
-	    if ( flipped != 0 )  /* SQ2 feasible for me, game over */
-	      ev += 2 * (flipped + 1);
-	    /* ELSE: SQ2 will end up empty, game over */
-	  }
+    flipped = zsb_count_last_flip( sq2, new_opp );
+    if ( flipped != 0 )
+      ev -= 2 * flipped;
+    else {  /* He passes, check if SQ2 is feasible for me */
+      if ( ev >= 0 ) {
+	ev += 2;
+	if ( ev < beta )
+	  ev += 2 * zsb_count_last_flip( sq2, new_my );
+      }
+      else {
+	if ( ev < beta ) {
+	  flipped = zsb_count_last_flip( sq2, new_my );
+	  if ( flipped != 0 )
+	    ev += 2 * (flipped + 1);
 	}
       }
     }
-    else {
-#endif
-      /* [ZSB] Direct 64-bit BMI2 last_flip (2 KB L1d table, portable fallback) */
-      flipped = zsb_count_last_flip( zsb_sq_to_64[sq2], opp_bits.u64 & ~bb_flips.u64 );
-      if ( flipped != 0 )
-	ev -= 2 * flipped;
-      else {  /* He passes, check if SQ2 is feasible for me */
-	if ( ev >= 0 ) {  /* I'm ahead, so EV will increase by at least 2 */
-	  ev += 2;
-	  if ( ev < beta )  /* Only bother if not certain fail-high */
-	    ev += 2 * zsb_count_last_flip( zsb_sq_to_64[sq2], bb_flips.u64 );
-	}
-	else {
-	  if ( ev < beta ) {  /* Only bother if not fail-high already */
-	    flipped = zsb_count_last_flip( zsb_sq_to_64[sq2], bb_flips.u64 );
-	    if ( flipped != 0 )  /* SQ2 feasible for me, game over */
-	      ev += 2 * (flipped + 1);
-	    /* ELSE: SQ2 will end up empty, game over */
-	  }
-	}
-      }
-#if 0
-    }
-#endif
 
-    /* Being legal, the first move is the best so far */
     score = ev;
     if ( score > alpha ) {
       if ( score >= beta )
@@ -514,70 +482,39 @@ solve_two_empty( BitBoard my_bits,
     }
   }
 
-  /* ...and then the second */
+  flips = zsb_flip( sq2, my_bits, opp_bits );
+  if ( flips != 0 ) {  /* SQ2 feasible for me */
+    uint64_t new_my = my_bits | flips | ( 1ULL << sq2 );
+    uint64_t new_opp = opp_bits & ~flips;
 
-  flipped = TestFlips_wrapper( sq2, my_bits, opp_bits );
-  if ( flipped != 0 ) {  /* SQ2 feasible for me */
     INCREMENT_COUNTER( nodes );
-
+    flipped = zsb_popcount64( flips );
     ev = disc_diff + 2 * flipped;
-#if 0
-    FULL_ANDNOT( new_opp_bits, opp_bits, bb_flips );
-    if ( ev - 2 <= alpha ) {  /* Fail-low if he can play SQ1 */
-      if ( ValidOneEmpty_bitboard[sq1]( new_opp_bits ) != 0 )
-	ev = alpha;
-      else {  /* He passes, check if SQ1 is feasible for me */
-	if ( ev >= 0 ) {  /* I'm ahead, so EV will increase by at least 2 */
-	  ev += 2;
-	  if ( ev < beta )  /* Only bother if not certain fail-high */
-	    ev += 2 * CountFlips_bitboard[sq1 - 11]( bb_flips.high, bb_flips.low );
-	}
-	else {
-	  if ( ev < beta ) {  /* Only bother if not fail-high already */
-	    flipped = CountFlips_bitboard[sq1 - 11]( bb_flips.high, bb_flips.low );
-	    if ( flipped != 0 )  /* SQ1 feasible for me, game over */
-	      ev += 2 * (flipped + 1);
-	    /* ELSE: SQ1 will end up empty, game over */
-	  }
-	}
-      }
-    }
-    else {
-#endif
-      /* [ZSB] Direct 64-bit BMI2 last_flip (2 KB L1d table, portable fallback) */
-      flipped = zsb_count_last_flip( zsb_sq_to_64[sq1], opp_bits.u64 & ~bb_flips.u64 );
-      if ( flipped != 0 )  /* SQ1 feasible for him, game over */
-	ev -= 2 * flipped;
-      else {  /* He passes, check if SQ1 is feasible for me */
-	if ( ev >= 0 ) {  /* I'm ahead, so EV will increase by at least 2 */
-	  ev += 2;
-	  if ( ev < beta )  /* Only bother if not certain fail-high */
-	    ev += 2 * zsb_count_last_flip( zsb_sq_to_64[sq1], bb_flips.u64 );
-	}
-	else {
-	  if ( ev < beta ) {  /* Only bother if not fail-high already */
-	    flipped = zsb_count_last_flip( zsb_sq_to_64[sq1], bb_flips.u64 );
-	    if ( flipped != 0 )  /* SQ1 feasible for me, game over */
-	      ev += 2 * (flipped + 1);
-	    /* ELSE: SQ1 will end up empty, game over */
-	  }
-	}
-      }
-#if 0
-    }
-#endif
 
-    /* If the second move is better than the first (if that move was legal),
-       its score is the score of the position */
+    flipped = zsb_count_last_flip( sq1, new_opp );
+    if ( flipped != 0 )
+      ev -= 2 * flipped;
+    else {
+      if ( ev >= 0 ) {
+	ev += 2;
+	if ( ev < beta )
+	  ev += 2 * zsb_count_last_flip( sq1, new_my );
+      }
+      else {
+	if ( ev < beta ) {
+	  flipped = zsb_count_last_flip( sq1, new_my );
+	  if ( flipped != 0 )
+	    ev += 2 * (flipped + 1);
+	}
+      }
+    }
+
     if ( ev >= score )
       return ev;
   }
 
-  /* If both SQ1 and SQ2 are illegal I have to pass,
-     otherwise return the best score. */
-
   if ( score == -INFINITE_EVAL ) {
-    if ( !pass_legal ) {  /* Two empty squares */
+    if ( !pass_legal ) {
       if ( disc_diff > 0 )
 	return disc_diff + 2;
       if ( disc_diff < 0 )
@@ -594,8 +531,8 @@ solve_two_empty( BitBoard my_bits,
 
 
 static int
-solve_three_empty( BitBoard my_bits,
-		   BitBoard opp_bits,
+solve_three_empty( uint64_t my_bits,
+		   uint64_t opp_bits,
 		   int sq1,
 		   int sq2,
 		   int sq3,
@@ -603,32 +540,33 @@ solve_three_empty( BitBoard my_bits,
 		   int beta,
 		   int disc_diff,
 		   int pass_legal ) {
-  BitBoard new_opp_bits;
   int score = -INFINITE_EVAL;
+  uint64_t flips;
   int flipped;
   int new_disc_diff;
   int ev;
 
   INCREMENT_COUNTER( nodes );
 
-  flipped = TestFlips_wrapper( sq1, my_bits, opp_bits );
-  if ( flipped != 0 ) {
-    FULL_ANDNOT( new_opp_bits, opp_bits, bb_flips );
+  /* [ZSB] Pure 64-bit register-only 3-empty solver */
+  flips = zsb_flip( sq1, my_bits, opp_bits );
+  if ( flips != 0 ) {
+    flipped = zsb_popcount64( flips );
     new_disc_diff = -disc_diff - 2 * flipped - 1;
-    score = -solve_two_empty( new_opp_bits, bb_flips, sq2, sq3,
-			      -beta, -alpha, new_disc_diff, TRUE );
+    score = -solve_two_empty( opp_bits & ~flips, my_bits | flips | ( 1ULL << sq1 ),
+			      sq2, sq3, -beta, -alpha, new_disc_diff, TRUE );
     if ( score >= beta )
       return score;
     else if ( score > alpha )
       alpha = score;
   }
 
-  flipped = TestFlips_wrapper( sq2, my_bits, opp_bits );
-  if ( flipped != 0 ) {
-    FULL_ANDNOT( new_opp_bits, opp_bits, bb_flips );
+  flips = zsb_flip( sq2, my_bits, opp_bits );
+  if ( flips != 0 ) {
+    flipped = zsb_popcount64( flips );
     new_disc_diff = -disc_diff - 2 * flipped - 1;
-    ev = -solve_two_empty( new_opp_bits, bb_flips, sq1, sq3,
-			   -beta, -alpha, new_disc_diff, TRUE );
+    ev = -solve_two_empty( opp_bits & ~flips, my_bits | flips | ( 1ULL << sq2 ),
+			   sq1, sq3, -beta, -alpha, new_disc_diff, TRUE );
     if ( ev >= beta )
       return ev;
     else if ( ev > score ) {
@@ -638,23 +576,23 @@ solve_three_empty( BitBoard my_bits,
     }
   }
 
-  flipped = TestFlips_wrapper( sq3, my_bits, opp_bits );
-  if ( flipped != 0 ) {
-    FULL_ANDNOT( new_opp_bits, opp_bits, bb_flips );
+  flips = zsb_flip( sq3, my_bits, opp_bits );
+  if ( flips != 0 ) {
+    flipped = zsb_popcount64( flips );
     new_disc_diff = -disc_diff - 2 * flipped - 1;
-    ev = -solve_two_empty( new_opp_bits, bb_flips, sq1, sq2,
-			   -beta, -alpha, new_disc_diff, TRUE );
+    ev = -solve_two_empty( opp_bits & ~flips, my_bits | flips | ( 1ULL << sq3 ),
+			   sq1, sq2, -beta, -alpha, new_disc_diff, TRUE );
     if ( ev >= score )
       return ev;
   }
 
   if ( score == -INFINITE_EVAL ) {
-    if ( !pass_legal ) {  /* Three empty squares */
+    if ( !pass_legal ) {
       if ( disc_diff > 0 )
 	return disc_diff + 3;
       if ( disc_diff < 0 )
 	return disc_diff - 3;
-      return 0;  /* Can't reach this code, only keep it for symmetry */
+      return 0;
     }
     else
       return -solve_three_empty( opp_bits, my_bits, sq1, sq2, sq3,
@@ -667,8 +605,8 @@ solve_three_empty( BitBoard my_bits,
 
 
 static int
-solve_four_empty( BitBoard my_bits,
-		  BitBoard opp_bits,
+solve_four_empty( uint64_t my_bits,
+		  uint64_t opp_bits,
 		  int sq1,
 		  int sq2,
 		  int sq3,
@@ -677,32 +615,33 @@ solve_four_empty( BitBoard my_bits,
 		  int beta,
 		  int disc_diff,
 		  int pass_legal ) {
-  BitBoard new_opp_bits;
   int score = -INFINITE_EVAL;
+  uint64_t flips;
   int flipped;
   int new_disc_diff;
   int ev;
 
   INCREMENT_COUNTER( nodes );
 
-  flipped = TestFlips_wrapper( sq1, my_bits, opp_bits );
-  if ( flipped != 0 ) {
-    FULL_ANDNOT( new_opp_bits, opp_bits, bb_flips );
+  /* [ZSB] Pure 64-bit register-only 4-empty solver */
+  flips = zsb_flip( sq1, my_bits, opp_bits );
+  if ( flips != 0 ) {
+    flipped = zsb_popcount64( flips );
     new_disc_diff = -disc_diff - 2 * flipped - 1;
-    score = -solve_three_empty( new_opp_bits, bb_flips, sq2, sq3, sq4,
-				-beta, -alpha, new_disc_diff, TRUE );
+    score = -solve_three_empty( opp_bits & ~flips, my_bits | flips | ( 1ULL << sq1 ),
+				sq2, sq3, sq4, -beta, -alpha, new_disc_diff, TRUE );
     if ( score >= beta )
       return score;
     else if ( score > alpha )
       alpha = score;
   }
 
-  flipped = TestFlips_wrapper( sq2, my_bits, opp_bits );
-  if ( flipped != 0 ) {
-    FULL_ANDNOT( new_opp_bits, opp_bits, bb_flips );
+  flips = zsb_flip( sq2, my_bits, opp_bits );
+  if ( flips != 0 ) {
+    flipped = zsb_popcount64( flips );
     new_disc_diff = -disc_diff - 2 * flipped - 1;
-    ev = -solve_three_empty( new_opp_bits, bb_flips, sq1, sq3, sq4,
-			     -beta, -alpha, new_disc_diff, TRUE );
+    ev = -solve_three_empty( opp_bits & ~flips, my_bits | flips | ( 1ULL << sq2 ),
+			     sq1, sq3, sq4, -beta, -alpha, new_disc_diff, TRUE );
     if ( ev >= beta )
       return ev;
     else if ( ev > score ) {
@@ -712,12 +651,12 @@ solve_four_empty( BitBoard my_bits,
     }
   }
 
-  flipped = TestFlips_wrapper( sq3, my_bits, opp_bits );
-  if ( flipped != 0 ) {
-    FULL_ANDNOT( new_opp_bits, opp_bits, bb_flips );
+  flips = zsb_flip( sq3, my_bits, opp_bits );
+  if ( flips != 0 ) {
+    flipped = zsb_popcount64( flips );
     new_disc_diff = -disc_diff - 2 * flipped - 1;
-    ev = -solve_three_empty( new_opp_bits, bb_flips, sq1, sq2, sq4,
-			     -beta, -alpha, new_disc_diff, TRUE );
+    ev = -solve_three_empty( opp_bits & ~flips, my_bits | flips | ( 1ULL << sq3 ),
+			     sq1, sq2, sq4, -beta, -alpha, new_disc_diff, TRUE );
     if ( ev >= beta )
       return ev;
     else if ( ev > score ) {
@@ -727,18 +666,18 @@ solve_four_empty( BitBoard my_bits,
     }
   }
 
-  flipped = TestFlips_wrapper( sq4, my_bits, opp_bits );
-  if ( flipped != 0 ) {
-    FULL_ANDNOT( new_opp_bits, opp_bits, bb_flips );
+  flips = zsb_flip( sq4, my_bits, opp_bits );
+  if ( flips != 0 ) {
+    flipped = zsb_popcount64( flips );
     new_disc_diff = -disc_diff - 2 * flipped - 1;
-    ev = -solve_three_empty( new_opp_bits, bb_flips, sq1, sq2, sq3,
-			     -beta, -alpha, new_disc_diff, TRUE );
+    ev = -solve_three_empty( opp_bits & ~flips, my_bits | flips | ( 1ULL << sq4 ),
+			     sq1, sq2, sq3, -beta, -alpha, new_disc_diff, TRUE );
     if ( ev >= score )
       return ev;
   }
 
   if ( score == -INFINITE_EVAL ) {
-    if ( !pass_legal ) {  /* Four empty squares */
+    if ( !pass_legal ) {
       if ( disc_diff > 0 )
 	return disc_diff + 4;
       if ( disc_diff < 0 )
@@ -755,35 +694,59 @@ solve_four_empty( BitBoard my_bits,
 
 
 
+/*
+   SOLVE_PARITY_BB
+   [ZSB] Pure 64-bit register-only parity solver for 5-8 empty squares.
+   Eliminates end_move_list linked-list traversal, region_parity TLS updates,
+   bb_flips TLS stores, and Zebra coordinate conversions.
+*/
+
+/*
+   ZSB_QUAD_OF
+   [ZSB] Returns the 64-bit quadrant mask containing square sq64.
+*/
+
+static inline uint64_t
+zsb_quad_of( int sq64 ) {
+  uint64_t q = 0x000000000f0f0f0fULL;
+  if ( sq64 & 4 )
+    q <<= 4;
+  if ( sq64 & 32 )
+    q <<= 32;
+  return q;
+}
+
+
+
 static int
-solve_parity( BitBoard my_bits,
-	      BitBoard opp_bits,
-	      int alpha,
-	      int beta, 
-	      int color,
-	      int empties,
-	      int disc_diff,
-	      int pass_legal ) {
-  BitBoard new_opp_bits;
+solve_parity_bb( uint64_t my_bits,
+		 uint64_t opp_bits,
+		 uint64_t empties_bb,
+		 uint64_t odd_bb,
+		 int alpha,
+		 int beta,
+		 int color,
+		 int empties,
+		 int disc_diff,
+		 int pass_legal ) {
   int score = -INFINITE_EVAL;
   int oppcol = OPP( color );
-  int ev;
-  int flipped;
-  int new_disc_diff;
-  int sq, old_sq, best_sq = 0;
-  unsigned int parity_mask;
+  uint64_t flips, m;
+  int ev, flipped, new_disc_diff, sq64, best_sq64 = 0;
 
   INCREMENT_COUNTER( nodes );
 
-  /* Check for stability cutoff */
-
 #if USE_STABILITY
   if ( alpha >= stability_threshold[empties] ) {
+    BitBoard bm, bo;
     int stability_bound;
-    stability_bound = 64 - 2 * count_edge_stable( oppcol, opp_bits, my_bits );
+
+    bm.u64 = my_bits;
+    bo.u64 = opp_bits;
+    stability_bound = 64 - 2 * count_edge_stable( oppcol, bo, bm );
     if ( stability_bound <= alpha )
       return alpha;
-    stability_bound = 64 - 2 * count_stable( oppcol, opp_bits, my_bits );
+    stability_bound = 64 - 2 * count_stable( oppcol, bo, bm );
     if ( stability_bound < beta )
       beta = stability_bound + 1;
     if ( stability_bound <= alpha )
@@ -791,94 +754,86 @@ solve_parity( BitBoard my_bits,
   }
 #endif
 
-  /* Odd parity */
+  /* Odd parity squares first */
+  m = empties_bb & odd_bb;
+  while ( m != 0 ) {
+    sq64 = zsb_ctz64( m );
+    m &= m - 1;
+    flips = zsb_flip( sq64, my_bits, opp_bits );
+    if ( flips != 0 ) {
+      uint64_t new_my = my_bits | flips | ( 1ULL << sq64 );
+      uint64_t new_opp = opp_bits & ~flips;
+      uint64_t rem = empties_bb ^ ( 1ULL << sq64 );
 
-  parity_mask = region_parity;
+      flipped = zsb_popcount64( flips );
+      new_disc_diff = -disc_diff - 2 * flipped - 1;
+      if ( empties == 5 ) {
+	int sq1 = zsb_ctz64( rem ); rem &= rem - 1;
+	int sq2 = zsb_ctz64( rem ); rem &= rem - 1;
+	int sq3 = zsb_ctz64( rem ); rem &= rem - 1;
+	int sq4 = zsb_ctz64( rem );
+	ev = -solve_four_empty( new_opp, new_my, sq1, sq2, sq3, sq4,
+				-beta, -alpha, new_disc_diff, TRUE );
+      }
+      else {
+	ev = -solve_parity_bb( new_opp, new_my, rem,
+			       odd_bb ^ zsb_quad_of( sq64 ),
+			       -beta, -alpha, oppcol, empties - 1,
+			       new_disc_diff, TRUE );
+      }
 
-  if ( region_parity != 0 )  /* Is there any region with odd parity? */
-    for ( old_sq = END_MOVE_LIST_HEAD, sq = end_move_list[old_sq].succ;
-	  sq != END_MOVE_LIST_TAIL;
-	  old_sq = sq, sq = end_move_list[sq].succ ) {
-      unsigned int holepar = quadrant_mask[sq];
-      if ( holepar & parity_mask ) {
-	flipped = TestFlips_wrapper( sq, my_bits, opp_bits );
-	if ( flipped != 0 ) {
-	  FULL_ANDNOT( new_opp_bits, opp_bits, bb_flips );
-
-	  end_move_list[old_sq].succ = end_move_list[sq].succ;
-	  new_disc_diff = -disc_diff - 2 * flipped - 1;
-	  if ( empties == 5 ) {
-	    int sq1 = end_move_list[END_MOVE_LIST_HEAD].succ;
-	    int sq2 = end_move_list[sq1].succ;
-	    int sq3 = end_move_list[sq2].succ;
-	    int sq4 = end_move_list[sq3].succ;
-	    ev = -solve_four_empty( new_opp_bits, bb_flips, sq1, sq2, sq3, sq4,
-				     -beta, -alpha, new_disc_diff, TRUE );
+      if ( ev > score ) {
+	if ( ev > alpha ) {
+	  if ( ev >= beta ) {
+	    best_move = zsb_sq_from_64[sq64];
+	    return ev;
 	  }
-	  else {
-	    region_parity ^= holepar;
-	    ev = -solve_parity( new_opp_bits, bb_flips, -beta, -alpha,
-				oppcol, empties - 1, new_disc_diff, TRUE );
-	    region_parity ^= holepar;
-	  }
-	  end_move_list[old_sq].succ = sq;
-
-	  if ( ev > score ) {
-	    if ( ev > alpha ) {
-	      if ( ev >= beta ) {
-		best_move = sq;
-		return ev;
-	      }
-	      alpha = ev;
-	    }
-	    score = ev;
-	    best_sq = sq;
-	  }
+	  alpha = ev;
 	}
+	score = ev;
+	best_sq64 = sq64;
       }
     }
+  }
 
-  /* Even parity */
+  /* Even parity squares */
+  m = empties_bb & ~odd_bb;
+  while ( m != 0 ) {
+    sq64 = zsb_ctz64( m );
+    m &= m - 1;
+    flips = zsb_flip( sq64, my_bits, opp_bits );
+    if ( flips != 0 ) {
+      uint64_t new_my = my_bits | flips | ( 1ULL << sq64 );
+      uint64_t new_opp = opp_bits & ~flips;
+      uint64_t rem = empties_bb ^ ( 1ULL << sq64 );
 
-  parity_mask = ~parity_mask;
-  for ( old_sq = END_MOVE_LIST_HEAD, sq = end_move_list[old_sq].succ;
-	sq != END_MOVE_LIST_TAIL;
-	old_sq = sq, sq = end_move_list[sq].succ ) {
-    unsigned int holepar = quadrant_mask[sq];
-    if ( holepar & parity_mask ) {
-      flipped = TestFlips_wrapper( sq, my_bits, opp_bits );
-      if ( flipped != 0 ) {
-	FULL_ANDNOT( new_opp_bits, opp_bits, bb_flips );
+      flipped = zsb_popcount64( flips );
+      new_disc_diff = -disc_diff - 2 * flipped - 1;
+      if ( empties == 5 ) {
+	int sq1 = zsb_ctz64( rem ); rem &= rem - 1;
+	int sq2 = zsb_ctz64( rem ); rem &= rem - 1;
+	int sq3 = zsb_ctz64( rem ); rem &= rem - 1;
+	int sq4 = zsb_ctz64( rem );
+	ev = -solve_four_empty( new_opp, new_my, sq1, sq2, sq3, sq4,
+				-beta, -alpha, new_disc_diff, TRUE );
+      }
+      else {
+	ev = -solve_parity_bb( new_opp, new_my, rem,
+			       odd_bb ^ zsb_quad_of( sq64 ),
+			       -beta, -alpha, oppcol, empties - 1,
+			       new_disc_diff, TRUE );
+      }
 
-	end_move_list[old_sq].succ = end_move_list[sq].succ;
-	new_disc_diff = -disc_diff - 2 * flipped - 1;
-	if ( empties == 5 ) {
-	  int sq1 = end_move_list[END_MOVE_LIST_HEAD].succ;
-	  int sq2 = end_move_list[sq1].succ;
-	  int sq3 = end_move_list[sq2].succ;
-	  int sq4 = end_move_list[sq3].succ;
-	  ev = -solve_four_empty( new_opp_bits, bb_flips, sq1, sq2, sq3, sq4,
-				  -beta, -alpha, new_disc_diff, TRUE );
-	}
-	else {
-	  region_parity ^= holepar;
-	  ev = -solve_parity( new_opp_bits, bb_flips, -beta, -alpha,
-			      oppcol, empties - 1, new_disc_diff, TRUE );
-	  region_parity ^= holepar;
-	}
-	end_move_list[old_sq].succ = sq;
-
-	if ( ev > score ) {
-	  if ( ev > alpha ) {
-	    if ( ev >= beta ) {
-	      best_move = sq;
-	      return ev;
-	    }
-	    alpha = ev;
+      if ( ev > score ) {
+	if ( ev > alpha ) {
+	  if ( ev >= beta ) {
+	    best_move = zsb_sq_from_64[sq64];
+	    return ev;
 	  }
-	  score = ev;
-	  best_sq = sq;
+	  alpha = ev;
 	}
+	score = ev;
+	best_sq64 = sq64;
       }
     }
   }
@@ -892,12 +847,41 @@ solve_parity( BitBoard my_bits,
       return 0;
     }
     else
-      return -solve_parity( opp_bits, my_bits, -beta, -alpha, oppcol,
-			    empties, -disc_diff, FALSE );
+      return -solve_parity_bb( opp_bits, my_bits, empties_bb, odd_bb,
+			       -beta, -alpha, oppcol, empties, -disc_diff,
+			       FALSE );
   }
-  best_move = best_sq;
-
+  best_move = zsb_sq_from_64[best_sq64];
   return score;
+}
+
+
+
+static int
+solve_parity( BitBoard my_bits,
+	      BitBoard opp_bits,
+	      int alpha,
+	      int beta,
+	      int color,
+	      int empties,
+	      int disc_diff,
+	      int pass_legal ) {
+  uint64_t m = my_bits.u64;
+  uint64_t o = opp_bits.u64;
+  uint64_t e = ~( m | o );
+  uint64_t odd_bb = 0;
+
+  if ( zsb_popcount64( e & 0x000000000f0f0f0fULL ) & 1 )
+    odd_bb |= 0x000000000f0f0f0fULL;
+  if ( zsb_popcount64( e & 0x00000000f0f0f0f0ULL ) & 1 )
+    odd_bb |= 0x00000000f0f0f0f0ULL;
+  if ( zsb_popcount64( e & 0x0f0f0f0f00000000ULL ) & 1 )
+    odd_bb |= 0x0f0f0f0f00000000ULL;
+  if ( zsb_popcount64( e & 0xf0f0f0f000000000ULL ) & 1 )
+    odd_bb |= 0xf0f0f0f000000000ULL;
+
+  return solve_parity_bb( m, o, e, odd_bb, alpha, beta, color, empties,
+			  disc_diff, pass_legal );
 }
 
 
