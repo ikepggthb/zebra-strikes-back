@@ -459,8 +459,9 @@ bitboard_mobility( const BitBoard my_bits,
   } else
 #endif
   {
-    moves = generate_all_c( my_bits, opp_bits );
-    count = non_iterative_popcount( moves.high, moves.low );
+    /* [ZSB] 64-bit AVX2/portable legal move generation + POPCNT */
+    uint64_t m = zsb_gen_moves( my_bits.u64, opp_bits.u64 );
+    count = (unsigned int)zsb_popcount64( m );
   }
   return count;
 }
@@ -518,14 +519,9 @@ weighted_mobility( const BitBoard my_bits,
   } else
 #endif
   {
-    moves = generate_all_c( my_bits, opp_bits );
-
-    n1 = moves.high - ((moves.high >> 1) & 0x15555555u) + (moves.high & 0x01000000u);	/* corner bonus for A1/H1/A8/H8 */
-    n2 = moves.low - ((moves.low >> 1) & 0x55555515u) + (moves.low & 0x00000001u);
-    n1 = (n1 & 0x33333333u) + ((n1 >> 2) & 0x33333333u);
-    n2 = (n2 & 0x33333333u) + ((n2 >> 2) & 0x33333333u);
-    n1 = (n1 + (n1 >> 4)) & 0x0F0F0F0Fu;
-    n1 += (n2 + (n2 >> 4)) & 0x0F0F0F0Fu;
+    /* [ZSB] 64-bit weighted mobility: 128 * (#moves + #corner moves) */
+    uint64_t m = zsb_gen_moves( my_bits.u64, opp_bits.u64 );
+    return ( zsb_popcount64( m ) + zsb_popcount64( m & 0x8100000000000081ULL ) ) * 128;
   }
 
   return ((n1 * 0x01010101u) >> 24) * 128;

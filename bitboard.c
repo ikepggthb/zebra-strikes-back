@@ -31,35 +31,20 @@ BitBoard square_mask[100];
 
 INLINE unsigned int REGPARM(2)
 non_iterative_popcount( unsigned int n1, unsigned int n2 ) {
-  n1 = n1 - ((n1 >> 1) & 0x55555555u);
-  n2 = n2 - ((n2 >> 1) & 0x55555555u);
-  n1 = (n1 & 0x33333333u) + ((n1 >> 2) & 0x33333333u);
-  n2 = (n2 & 0x33333333u) + ((n2 >> 2) & 0x33333333u);
-  n1 = (n1 + (n1 >> 4)) & 0x0F0F0F0Fu;
-  n2 = (n2 + (n2 >> 4)) & 0x0F0F0F0Fu;
-  return ((n1 + n2) * 0x01010101u) >> 24;
+  /* [ZSB] Hardware POPCNT / portable 64-bit popcount */
+  return (unsigned int)zsb_popcount64( ( (uint64_t)n1 << 32 ) | (uint64_t)n2 );
 }
 
 
 /*
   ITERATIVE_POPCOUNT
   Counts the number of bits set in a 64-bit integer.
-  This is done using an iterative procedure which loops
-  a number of times equal to the number of bits set,
-  hence this function is fast when the number of bits
-  set is low.
+  [ZSB] Uses 64-bit popcount when available.
 */
 
 INLINE unsigned int REGPARM(2)
 iterative_popcount( unsigned int n1, unsigned int n2 ) {
-  unsigned int n;
-  n = 0;
-  for ( ; n1 != 0; n++, n1 &= (n1 - 1) )
-    ;
-  for ( ; n2 != 0; n++, n2 &= (n2 - 1) )
-    ;
-
-  return n;
+  return (unsigned int)zsb_popcount64( ( (uint64_t)n1 << 32 ) | (uint64_t)n2 );
 }
 
 
@@ -142,4 +127,7 @@ init_bitboard( void ) {
 	square_mask[pos].high = 1ul << (shift - 32);
       }
     }
+
+  /* [ZSB] Initialize 64-bit coordinate maps and AVX2/BMI2 flip tables */
+  zsb_simd_init();
 }

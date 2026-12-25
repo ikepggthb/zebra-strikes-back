@@ -43,7 +43,10 @@ SRCS = \
 	stable.c \
 	thordb.c \
 	timer.c \
-	unflip.c
+	unflip.c \
+	zsb_eval.c \
+	zsb_simd.c \
+	zsb_smp.c
 #	bitbvald.c
 
 HEADERS = \
@@ -110,7 +113,9 @@ SCRZEBRA_EXE	= scrzebra
 
 # --- Libraries
 
-LDFLAGS		= -static -lm -lz
+# [ZSB BEGIN] Modern x86-64 Linux link flags (drop -static, add -pthread)
+LDFLAGS		= -lm -lz -pthread
+# [ZSB END]
 #LDFLAGS	= -static -lm -lz -Wl,-Map,map.out
 
 
@@ -123,14 +128,14 @@ CXX		= g++
 
 # --- Flags ---
 
-DEFS =		-DINCLUDE_BOOKTOOL -DTEXT_BASED -DUSE_PENTIUM_ASM -DZLIB_STATIC
+# [ZSB BEGIN] Modern x86-64 flags (drop USE_PENTIUM_ASM and pentium2 tuning)
+DEFS =		-DINCLUDE_BOOKTOOL -DTEXT_BASED -std=gnu11
 #DEFS =		-DUSE_PENTIUM_ASM -DZLIB_STATIC 
 
-WARNINGS =	-Wall -Wcast-align -Wwrite-strings -Wstrict-prototypes -Winline
-#OPTS =		-O2 -s -fomit-frame-pointer -march=pentium -malign-functions=6 -fschedule-insns2
-OPTS =		-O4 -s -fomit-frame-pointer -mtune=pentium2 -falign-functions=32
-#OPTS =		-O4 -pg -mtune=pentium2 -falign-functions=32
-#OPTS =		-O4 -g -mtune=pentium2
+WARNINGS =	-Wall -Wno-unused-but-set-variable -Wno-implicit-fallthrough -Wno-misleading-indentation -Wno-format-overflow
+OPTS =		-O3 -march=x86-64-v3 -fomit-frame-pointer -pthread
+PORTABLE_OPTS =	-O3 -fomit-frame-pointer -pthread
+# [ZSB END]
 
 CFLAGS =	$(OPTS) $(WARNINGS) $(DEFS)
 CXXFLAGS =	$(CFLAGS)
@@ -143,6 +148,12 @@ all		: libzebra.a zebra scrzebra booktool practice enddev tune8dbs
 
 zebra		: $(OBJS) zebra.o autop.o
 	$(CC) -o $(ZEBRA_EXE) $(CFLAGS) $(OBJS) zebra.o autop.o $(LDFLAGS)
+
+# [ZSB BEGIN] Portable non-AVX2/BMI2 build target
+zebra-portable	:
+	$(MAKE) clean
+	$(MAKE) zebra OPTS="$(PORTABLE_OPTS)" ZEBRA_EXE=zebra-portable
+# [ZSB END]
 
 scrzebra	: $(OBJS) scrzebra.o autop.o
 	$(CC) -o $(SCRZEBRA_EXE) $(CFLAGS) $(OBJS) scrzebra.o autop.o $(LDFLAGS)

@@ -115,13 +115,14 @@ typedef enum {
 
 
 
-MoveLink end_move_list[100];
+/* [ZSB] Thread-local endgame empty-square list for Lazy SMP */
+ZSB_TLS MoveLink end_move_list[100];
 
 
 
 /* The parities of the regions are in the region_parity bit vector. */
 
-static unsigned int region_parity;
+static ZSB_TLS unsigned int region_parity;
 
 /* Pseudo-probabilities corresponding to the percentiles.
    These are taken from the normal distribution; to the percentile
@@ -145,10 +146,10 @@ static const int stability_threshold[] = { 65, 65, 65, 65, 65, 46, 38, 30, 24,
 
 static double fast_first_mean[61][64];
 static double fast_first_sigma[61][64];
-static int best_move, best_end_root_move;
-static int true_found, true_val;
+static ZSB_TLS int best_move, best_end_root_move;
+static ZSB_TLS int true_found, true_val;
 static int full_output_mode;
-static int earliest_wld_solve, earliest_full_solve;
+static ZSB_TLS int earliest_wld_solve, earliest_full_solve;
 static int fast_first_threshold[61][64];
 static int ff_mob_factor[61];
 
@@ -184,15 +185,15 @@ INLINE static int
 TestFlips_wrapper( int sq,
 		   BitBoard my_bits,
 		   BitBoard opp_bits ) {
-  int flipped;
-
-  if ( ((neighborhood_mask[sq].high & opp_bits.high) |
-       (neighborhood_mask[sq].low & opp_bits.low)) != 0 )
-    flipped = TestFlips_bitboard[sq - 11]( my_bits.high, my_bits.low, opp_bits.high, opp_bits.low );
-  else
-    flipped = 0;
-
-  return flipped;
+  /* [ZSB] Direct 64-bit BMI2 / portable flip (eliminates indirect 32-bit call) */
+  if ( ( neighborhood_mask[sq].u64 & opp_bits.u64 ) == 0ULL )
+    return 0;
+  int sq64 = zsb_sq_to_64[sq];
+  uint64_t flips = zsb_flip( sq64, my_bits.u64, opp_bits.u64 );
+  if ( !flips )
+    return 0;
+  bb_flips.u64 = my_bits.u64 | flips | ( 1ULL << sq64 );
+  return zsb_popcount64( flips );
 }
 
 #else

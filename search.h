@@ -60,36 +60,38 @@ typedef struct {
 /* The time spent searching during the game. */
 extern double total_time;
 
+/* [ZSB BEGIN] Thread-local search state for Lazy SMP */
 /* The value of the root position from the last midgame or
    endgame search. Can contain strange values if an event
    occurred. */
-extern int root_eval;
+extern ZSB_TLS int root_eval;
 
 /* Event flag which forces the search to abort immediately when set. */
 extern int force_return;
 
 /* The number of positions evaluated during the current search. */
-extern CounterType evaluations;
+extern ZSB_TLS CounterType evaluations;
 
 /* The number of positions evaluated during the entire game. */
 extern CounterType total_evaluations;
 
 /* Holds the number of nodes searched during the current search. */
-extern CounterType nodes;
+extern ZSB_TLS CounterType nodes;
 
 /* Holds the total number of nodes searched during the entire game. */
 extern CounterType total_nodes;
 
 /* The last available evaluations for all possible moves at all
    possible game stages. */
-extern Board evals[61];
+extern ZSB_TLS Board evals[61];
 
 /* Move lists */
-extern int sorted_move_order[64][64];  /* 61*60 used */
+extern ZSB_TLS int sorted_move_order[64][64];  /* 61*60 used */
 
 /* The principal variation including passes */
-extern int full_pv_depth;
-extern int full_pv[120];
+extern ZSB_TLS int full_pv_depth;
+extern ZSB_TLS int full_pv[120];
+/* [ZSB END] */
 
 /* JCW's move order */
 extern int position_list[100];

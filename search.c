@@ -30,16 +30,20 @@
 
 /* Global variables */
 
+/* [ZSB BEGIN] Thread-local search state for Lazy SMP */
 double total_time;
-int root_eval;
+ZSB_TLS int root_eval;
 int force_return;
-int full_pv_depth;
-int full_pv[120];
-int list_inherited[61];
-int sorted_move_order[64][64];  /* 61*60 used */
-Board evals[61];
-CounterType nodes, total_nodes;
-CounterType evaluations, total_evaluations;
+ZSB_TLS int full_pv_depth;
+ZSB_TLS int full_pv[120];
+ZSB_TLS int list_inherited[61];
+ZSB_TLS int sorted_move_order[64][64];  /* 61*60 used */
+ZSB_TLS Board evals[61];
+ZSB_TLS CounterType nodes;
+CounterType total_nodes;
+ZSB_TLS CounterType evaluations;
+CounterType total_evaluations;
+/* [ZSB END] */
 
 /* When no other information is available, JCW's endgame
    priority order is used also in the midgame. */

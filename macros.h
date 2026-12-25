@@ -43,7 +43,9 @@ extern "C" {
 
 
 /* Define function attributes directive when available */
-#if __GNUC__ >= 3
+#if defined(__x86_64__) || defined(__aarch64__) || defined(__wasm__)
+#define REGPARM(num)
+#elif __GNUC__ >= 3
 #define	REGPARM(num)	__attribute__((regparm(num)))
 #else
 #if defined (_MSC_VER) || defined(__BORLANDC__)
@@ -52,6 +54,16 @@ extern "C" {
 #define	REGPARM(num)
 #endif
 #endif
+
+/* [ZSB BEGIN] Thread-local storage macro for Lazy SMP */
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#  define ZSB_TLS _Thread_local
+#elif defined(__GNUC__) || defined(__clang__)
+#  define ZSB_TLS __thread
+#else
+#  define ZSB_TLS
+#endif
+/* [ZSB END] */
 
 
 #ifdef __cplusplus

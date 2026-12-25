@@ -42,18 +42,19 @@ int display_pv;
 
 static char *black_player = NULL;
 static char *white_player = NULL;
-static char status_buffer[256], sweep_buffer[256];
-static char stored_status_buffer[256];
+/* [ZSB] Thread-local display buffers for Lazy SMP */
+static ZSB_TLS char status_buffer[256], sweep_buffer[256];
+static ZSB_TLS char stored_status_buffer[256];
 static double black_eval = 0.0;
 static double white_eval = 0.0;
 static double last_output = 0.0;
 static double interval1, interval2;
 static int black_time, white_time;
 static int current_row;
-static int status_modified = FALSE;
-static int sweep_modified = FALSE;
+static ZSB_TLS int status_modified = FALSE;
+static ZSB_TLS int sweep_modified = FALSE;
 static int timed_buffer_management = TRUE;
-static int status_pos, sweep_pos;
+static ZSB_TLS int status_pos, sweep_pos;
 static int *black_list, *white_list;
 
 

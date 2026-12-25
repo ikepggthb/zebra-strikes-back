@@ -18,8 +18,11 @@
 
 
 
-extern int *global_flip_stack[2048];
-extern int **flip_stack;
+#include "macros.h"
+
+/* [ZSB] Thread-local flip stack for Lazy SMP */
+extern ZSB_TLS int *global_flip_stack[2048];
+extern ZSB_TLS int **flip_stack;
 
 
 

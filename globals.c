@@ -15,12 +15,12 @@
 #include "globals.h"
 
 
-/* Global variables */
+/* Global variables — [ZSB] per-thread for Lazy SMP */
 
-int pv[MAX_SEARCH_DEPTH][MAX_SEARCH_DEPTH];
-int pv_depth[MAX_SEARCH_DEPTH];
-int score_sheet_row;
-int piece_count[3][MAX_SEARCH_DEPTH];
-int black_moves[60];
-int white_moves[60];
-Board board;
+ZSB_TLS int pv[MAX_SEARCH_DEPTH][MAX_SEARCH_DEPTH];
+ZSB_TLS int pv_depth[MAX_SEARCH_DEPTH];
+ZSB_TLS int score_sheet_row;
+ZSB_TLS int piece_count[3][MAX_SEARCH_DEPTH];
+ZSB_TLS int black_moves[60];
+ZSB_TLS int white_moves[60];
+ZSB_TLS Board board;

@@ -44,6 +44,7 @@
 #include "safemem.h"
 #include "search.h"
 #include "texts.h"
+#include "zsb_eval.h"
 
 
 
@@ -937,9 +938,17 @@ init_coeffs( void ) {
   strcat(sPatternFile, "/" PATTERN_FILE);
 #endif
 
+  /* [ZSB BEGIN] Use Z-Embed model (data/zsb_eval.bin) when loaded or coeffs2.bin absent */
+  if ( zsb_eval_is_loaded() )
+    return;
+
   coeff_stream = gzopen( sPatternFile, "rb" );
-  if ( coeff_stream == NULL )
+  if ( coeff_stream == NULL ) {
+    if ( zsb_eval_zebra_init( "data/zsb_eval.bin" ) == 0 )
+      return;
     fatal_error( "%s '%s'\n", FILE_ERROR, sPatternFile );
+  }
+  /* [ZSB END] */
 
   /* Check the magic values in the beginning of the file to make sure
      the file format is right */
@@ -1096,6 +1105,11 @@ pattern_evaluation( int side_to_move ) {
     else
       return -(MIDGAME_WIN + 64);
   }
+
+  /* [ZSB BEGIN] Use Z-Embed evaluation when loaded */
+  if ( zsb_eval_is_loaded() )
+    return zsb_eval_zebra_board( board, side_to_move );
+  /* [ZSB END] */
 
   /* Load and/or initialize the pattern coefficients */
 

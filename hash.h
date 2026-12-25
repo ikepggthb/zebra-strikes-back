@@ -59,9 +59,10 @@ typedef struct {
 /* The number of entries in the hash table. Always a power of 2. */
 extern int hash_size;
 
+/* [ZSB BEGIN] Thread-local hash state for Lazy SMP */
 /* The 64-bit hash key. */
-extern unsigned int hash1;
-extern unsigned int hash2;
+extern ZSB_TLS unsigned int hash1;
+extern ZSB_TLS unsigned int hash2;
 
 /* The 64-bit hash masks for a piece of a certain color in a
    certain position. */
@@ -90,8 +91,9 @@ extern unsigned int hash_flip_color2;
 
 /* Stored 64-bit hash mask which hold the hash codes at different nodes
    in the search tree. */
-extern unsigned int hash_stored1[MAX_SEARCH_DEPTH];
-extern unsigned int hash_stored2[MAX_SEARCH_DEPTH];
+extern ZSB_TLS unsigned int hash_stored1[MAX_SEARCH_DEPTH];
+extern ZSB_TLS unsigned int hash_stored2[MAX_SEARCH_DEPTH];
+/* [ZSB END] */
 
 
 

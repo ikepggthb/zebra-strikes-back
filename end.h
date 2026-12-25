@@ -32,7 +32,9 @@ typedef struct  {
 } MoveLink;
 
 
-extern MoveLink end_move_list[100];
+#include "macros.h"
+/* [ZSB] Thread-local endgame empty-square list for Lazy SMP */
+extern ZSB_TLS MoveLink end_move_list[100];
 extern const unsigned int quadrant_mask[100];
 
 

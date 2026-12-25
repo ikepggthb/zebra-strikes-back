@@ -17,64 +17,68 @@
 #define BITBOARD_H
 
 #include "macros.h"
+/* [ZSB BEGIN] Include 64-bit SIMD / portable fallback primitives */
+#include "zsb_simd.h"
+/* [ZSB END] */
 
 
+/* [ZSB BEGIN] Single-instruction 64-bit bitboard macros */
 #define APPLY_NOT( a ) { \
-  a.high = ~a.high; \
-  a.low = ~a.low; \
+  (a).u64 = ~(a).u64; \
 }
 
 #define APPLY_XOR( a, b ) { \
-  a.high ^= b.high; \
-  a.low ^= b.low; \
+  (a).u64 ^= (b).u64; \
 }
 
 #define APPLY_OR( a, b ) { \
-  a.high |= b.high; \
-  a.low |= b.low; \
+  (a).u64 |= (b).u64; \
 }
 
 #define APPLY_AND( a, b ) { \
-  a.high &= b.high; \
-  a.low &= b.low; \
+  (a).u64 &= (b).u64; \
 }
 
 #define APPLY_ANDNOT( a, b ) { \
-  a.high &= ~b.high; \
-  a.low &= ~b.low; \
+  (a).u64 &= ~(b).u64; \
 }
 
 #define FULL_XOR( a, b, c ) { \
-  a.high = b.high ^ c.high; \
-  a.low = b.low ^ c.low; \
+  (a).u64 = (b).u64 ^ (c).u64; \
 }
 
 #define FULL_OR( a, b, c ) { \
-  a.high = b.high | c.high; \
-  a.low = b.low | c.low; \
+  (a).u64 = (b).u64 | (c).u64; \
 }
 
 #define FULL_AND( a, b, c ) { \
-  a.high = b.high & c.high; \
-  a.low = b.low & c.low; \
+  (a).u64 = (b).u64 & (c).u64; \
 }
 
 #define FULL_ANDNOT( a, b, c ) { \
-  a.high = b.high & ~c.high; \
-  a.low = b.low & ~c.low; \
+  (a).u64 = (b).u64 & ~(c).u64; \
 }
 
 #define CLEAR( a ) { \
-  a.high = 0; \
-  a.low = 0; \
-} 
+  (a).u64 = 0ULL; \
+}
+/* [ZSB END] */
 
 
-
-typedef struct {
-  unsigned int high;
-  unsigned int low;
+/* [ZSB BEGIN] 64-bit union preserving .high/.low compatibility for Zebra */
+typedef union {
+  uint64_t u64;
+  struct {
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
+    unsigned int high;
+    unsigned int low;
+#else
+    unsigned int low;
+    unsigned int high;
+#endif
+  };
 } BitBoard;
+/* [ZSB END] */
 
 extern BitBoard square_mask[100];
 

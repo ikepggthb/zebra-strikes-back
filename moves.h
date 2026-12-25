@@ -18,6 +18,7 @@
 
 
 #include "constant.h"
+#include "macros.h"
 
 
 
@@ -27,9 +28,10 @@ extern "C" {
 
 
 
+/* [ZSB BEGIN] Thread-local move generator state for Lazy SMP */
 /* The number of disks played from the initial position.
    Must match the current status of the BOARD variable. */
-extern int disks_played;
+extern ZSB_TLS int disks_played;
 
 /* Holds the last move made on the board for each different
    game stage. */
@@ -37,11 +39,12 @@ extern int last_move[65];
 
 /* The number of moves available after a certain number
    of disks played. */
-extern int move_count[MAX_SEARCH_DEPTH];
+extern ZSB_TLS int move_count[MAX_SEARCH_DEPTH];
 
 /* The actual moves available after a certain number of
    disks played. */
-extern int move_list[MAX_SEARCH_DEPTH][64];
+extern ZSB_TLS int move_list[MAX_SEARCH_DEPTH][64];
+/* [ZSB END] */
 
 /* Directional flip masks for all board positions. */
 extern const int dir_mask[100];

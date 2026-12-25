@@ -28,7 +28,8 @@ extern "C" {
 
 
 
-extern BitBoard last_black_stable, last_white_stable;
+/* [ZSB] Thread-local stability cache for Lazy SMP */
+extern ZSB_TLS BitBoard last_black_stable, last_white_stable;
 
 
 

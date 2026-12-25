@@ -18,6 +18,7 @@
 
 
 #include "constant.h"
+#include "macros.h"
 
 
 
@@ -27,32 +28,34 @@ typedef int Board[128];
 
 
 
+/* [ZSB BEGIN] Thread-local search state for Lazy SMP */
 /* pv[n][n..<depth>] contains the principal variation from the
    node on recursion depth n on the current recursive call sequence.
    After the search, pv[0][0..<depth>] contains the principal
    variation from the root position. */
-extern int pv[MAX_SEARCH_DEPTH][MAX_SEARCH_DEPTH];
+extern ZSB_TLS int pv[MAX_SEARCH_DEPTH][MAX_SEARCH_DEPTH];
 
 /* pv_depth[n] contains the depth of the principal variation
    starting at level n in the call sequence.
    After the search, pv[0] holds the depth of the principal variation
    from the root position. */
-extern int pv_depth[MAX_SEARCH_DEPTH];
+extern ZSB_TLS int pv_depth[MAX_SEARCH_DEPTH];
 
 /* piece_count[col][n] holds the number of disks of color col after
    n moves have been played. */
-extern int piece_count[3][MAX_SEARCH_DEPTH];
+extern ZSB_TLS int piece_count[3][MAX_SEARCH_DEPTH];
 
 /* These variables hold the game score. The meaning is similar
    to how a human would fill out a game score except for that
    the row counter, score_sheet_row, starts at zero. */
-extern int score_sheet_row;
-extern int black_moves[60];
-extern int white_moves[60];
+extern ZSB_TLS int score_sheet_row;
+extern ZSB_TLS int black_moves[60];
+extern ZSB_TLS int white_moves[60];
 
 /* Holds the current board position. Updated as the search progresses,
    but all updates must be reversed when the search stops. */
-extern Board board;
+extern ZSB_TLS Board board;
+/* [ZSB END] */
 
 
 #endif  /* GLOBALS_H */

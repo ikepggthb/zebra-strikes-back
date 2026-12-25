@@ -39,6 +39,7 @@
 #include "search.h"
 #include "thordb.h"
 #include "timer.h"
+#include "zsb_smp.h"
 
 
 
@@ -174,6 +175,27 @@ main( int argc, char *argv[] ) {
   printf( "\nZebra (c) 1997-2005 Gunnar Andersson, compile "
 	  "date %s at %s\n\n", __DATE__, __TIME__ );
 #endif
+
+  /* [ZSB BEGIN] --solve <obf> [-t <threads>] [-h <hash_bits>] [--eval <path>] */
+  for ( arg_index = 1; arg_index < argc; arg_index++ ) {
+    if ( strcmp( argv[arg_index], "--solve" ) == 0 && arg_index + 1 < argc ) {
+      const char *obf_path = argv[arg_index + 1];
+      const char *eval_path = "data/zsb_eval.bin";
+      int zsb_threads = 1;
+      int zsb_hbits = 22; /* 4M * 16B = 64 MB */
+      int k;
+      for ( k = 1; k < argc; k++ ) {
+        if ( strcmp( argv[k], "-t" ) == 0 && k + 1 < argc )
+          zsb_threads = atoi( argv[++k] );
+        else if ( strcmp( argv[k], "-h" ) == 0 && k + 1 < argc )
+          zsb_hbits = atoi( argv[++k] );
+        else if ( strcmp( argv[k], "--eval" ) == 0 && k + 1 < argc )
+          eval_path = argv[++k];
+      }
+      return zsb_solve_obf_file( obf_path, zsb_threads, zsb_hbits, eval_path );
+    }
+  }
+  /* [ZSB END] */
 
   use_random = DEFAULT_RANDOM;
   wait = DEFAULT_WAIT;

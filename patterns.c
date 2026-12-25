@@ -37,8 +37,9 @@ int color_pattern[3];
 
 /* The patterns describing the current state of the board. */
 
-int row_pattern[8];
-int col_pattern[8];
+/* [ZSB] Thread-local pattern state for Lazy SMP */
+ZSB_TLS int row_pattern[8];
+ZSB_TLS int col_pattern[8];
 
 /* Symmetry maps */
 
@@ -51,8 +52,9 @@ unsigned int depend_hi[100];
 
 /* Bit masks that show what patterns have been modified */
 
-unsigned int modified_lo;
-unsigned int modified_hi;
+/* [ZSB] Thread-local pattern dirty masks for Lazy SMP */
+ZSB_TLS unsigned int modified_lo;
+ZSB_TLS unsigned int modified_hi;
 
 
 

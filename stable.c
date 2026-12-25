@@ -50,7 +50,8 @@
 
 /* All discs determined as stable last time COUNT_STABLE was called
    for the two colors */
-BitBoard last_black_stable, last_white_stable;
+/* [ZSB] Thread-local stability cache for Lazy SMP */
+ZSB_TLS BitBoard last_black_stable, last_white_stable;
 
 
 

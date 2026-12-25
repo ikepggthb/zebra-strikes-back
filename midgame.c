@@ -76,15 +76,16 @@
 
 static int allow_midgame_hash_probe;
 static int allow_midgame_hash_update;
-static int best_mid_move, best_mid_root_move;
+/* [ZSB] Thread-local midgame search state for Lazy SMP */
+static ZSB_TLS int best_mid_move, best_mid_root_move;
 static int midgame_abort;
 static int do_check_midgame_abort = TRUE;
-static int counter_phase;
+static ZSB_TLS int counter_phase;
 static int apply_perturbation = TRUE;
 static int perturbation_amplitude = 0;
-static int stage_reached[61], stage_score[61];
+static ZSB_TLS int stage_reached[61], stage_score[61];
 static int score_perturbation[100];
-static int feas_index_list[64][64];
+static ZSB_TLS int feas_index_list[64][64];
 
 
 

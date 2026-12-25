@@ -18,6 +18,7 @@
 
 
 #include "constant.h"
+#include "macros.h"
 
 
 
@@ -107,10 +108,11 @@ extern int col_index[100];
 
 extern int color_pattern[3];
 
+/* [ZSB BEGIN] Thread-local pattern state for Lazy SMP */
 /* The patterns describing the current state of the board. */
 
-extern int row_pattern[8];
-extern int col_pattern[8];
+extern ZSB_TLS int row_pattern[8];
+extern ZSB_TLS int col_pattern[8];
 
 /* Symmetry maps */
 
@@ -123,8 +125,9 @@ extern unsigned int depend_hi[100];
 
 /* Bit masks that show what patterns have been modified */
 
-extern unsigned int modified_lo;
-extern unsigned int modified_hi;
+extern ZSB_TLS unsigned int modified_lo;
+extern ZSB_TLS unsigned int modified_hi;
+/* [ZSB END] */
 
 
 

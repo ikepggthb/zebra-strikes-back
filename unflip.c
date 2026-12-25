@@ -19,8 +19,9 @@
 
 /* Global variables */
 
-int *global_flip_stack[2048];
-int **flip_stack = &(global_flip_stack[0]);
+/* [ZSB] Thread-local flip stack for Lazy SMP */
+ZSB_TLS int *global_flip_stack[2048];
+ZSB_TLS int **flip_stack;
 
 
 

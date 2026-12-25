@@ -14,7 +14,9 @@
 #include "macros.h"
 
 
-extern unsigned int hash_update1, hash_update2;
+#include "macros.h"
+/* [ZSB] Thread-local hash delta for Lazy SMP */
+extern ZSB_TLS unsigned int hash_update1, hash_update2;
 
 
 

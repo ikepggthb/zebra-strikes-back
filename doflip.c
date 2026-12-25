@@ -32,7 +32,8 @@
 
 /* Global variables */
 
-unsigned int hash_update1, hash_update2;
+/* [ZSB] Thread-local hash delta for Lazy SMP */
+ZSB_TLS unsigned int hash_update1, hash_update2;
 
 
 

@@ -22,7 +22,8 @@
 
 
 
-extern BitBoard bb_flips;
+/* [ZSB] Thread-local flip buffer for Lazy SMP */
+extern ZSB_TLS BitBoard bb_flips;
 
 extern int (REGPARM(2) * const TestFlips_bitboard[78])(unsigned int, unsigned int, unsigned int, unsigned int);
 
