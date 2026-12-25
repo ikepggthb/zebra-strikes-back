@@ -237,18 +237,35 @@ zsb_flip_portable( int sq64, uint64_t P, uint64_t O ) {
 
 ZSB_INLINE uint64_t
 zsb_flip_bmi2( int sq64, uint64_t P, uint64_t O ) {
-  uint64_t flipped = 0;
-  int d;
-  for ( d = 0; d < 4; d++ ) {
-    uint64_t mask = zsb_bmi2_line_mask[sq64][d];
-    if ( !mask )
-      continue;
-    uint64_t p8 = _pext_u64( P, mask );
-    uint64_t oi = ( _pext_u64( O, mask ) >> 1 ) & 63u;
-    uint64_t fm = zsb_bmi2_flip_tbl[zsb_bmi2_line_pos[sq64][d]][p8][oi];
-    if ( fm )
-      flipped |= _pdep_u64( fm, mask );
+  const uint64_t *m = zsb_bmi2_line_mask[sq64];
+  const uint8_t *pos = zsb_bmi2_line_pos[sq64];
+  uint64_t flipped = 0ULL;
+  uint64_t mask, fm;
+
+  /* Horizontal */
+  mask = m[0];
+  fm = zsb_bmi2_flip_tbl[pos[0]][_pext_u64( P, mask )][( _pext_u64( O, mask ) >> 1 ) & 63u];
+  if ( fm ) flipped |= _pdep_u64( fm, mask );
+
+  /* Vertical */
+  mask = m[1];
+  fm = zsb_bmi2_flip_tbl[pos[1]][_pext_u64( P, mask )][( _pext_u64( O, mask ) >> 1 ) & 63u];
+  if ( fm ) flipped |= _pdep_u64( fm, mask );
+
+  /* Diagonal \ */
+  mask = m[2];
+  if ( mask ) {
+    fm = zsb_bmi2_flip_tbl[pos[2]][_pext_u64( P, mask )][( _pext_u64( O, mask ) >> 1 ) & 63u];
+    if ( fm ) flipped |= _pdep_u64( fm, mask );
   }
+
+  /* Diagonal / */
+  mask = m[3];
+  if ( mask ) {
+    fm = zsb_bmi2_flip_tbl[pos[3]][_pext_u64( P, mask )][( _pext_u64( O, mask ) >> 1 ) & 63u];
+    if ( fm ) flipped |= _pdep_u64( fm, mask );
+  }
+
   return flipped;
 }
 #endif
@@ -273,21 +290,22 @@ zsb_flip( int sq64, uint64_t P, uint64_t O ) {
 /*
    ZSB_COUNT_LAST_FLIP
    [ZSB] Counts opponent discs flipped when playing at the last empty square.
-   With BMI2 uses a 2 KB L1d-resident lookup table.
+   With BMI2 uses an unrolled 2 KB L1d-resident lookup table.
 */
 
 ZSB_INLINE int
 zsb_count_last_flip( int sq64, uint64_t P ) {
 #if ZSB_HAS_BMI2
-  int total = 0;
-  int d;
-  for ( d = 0; d < 4; d++ ) {
-    uint64_t mask = zsb_bmi2_line_mask[sq64][d];
-    if ( mask ) {
-      uint64_t pm = _pext_u64( P, mask );
-      total += zsb_bmi2_last_flip_tbl[zsb_bmi2_line_pos[sq64][d]][pm];
-    }
-  }
+  const uint64_t *m = zsb_bmi2_line_mask[sq64];
+  const uint8_t *pos = zsb_bmi2_line_pos[sq64];
+  int total;
+
+  total = zsb_bmi2_last_flip_tbl[pos[0]][_pext_u64( P, m[0] )];
+  total += zsb_bmi2_last_flip_tbl[pos[1]][_pext_u64( P, m[1] )];
+  if ( m[2] )
+    total += zsb_bmi2_last_flip_tbl[pos[2]][_pext_u64( P, m[2] )];
+  if ( m[3] )
+    total += zsb_bmi2_last_flip_tbl[pos[3]][_pext_u64( P, m[3] )];
   return total;
 #else
   uint64_t O = (~P) & ~(1ULL << sq64);
