@@ -184,6 +184,12 @@ typedef struct {
    lock-free TT with its own _Thread_local board and search state.
 */
 
+#ifdef ZSB_SMP_STATS
+extern void zsb_smp_stats_reset( void );
+extern void zsb_smp_stats_flush( void );
+extern void zsb_smp_stats_print( int pos_idx );
+#endif
+
 static void *
 zsb_smp_worker( void *arg ) {
   ZsbWorkerArgs *wa = (ZsbWorkerArgs *)arg;
@@ -200,6 +206,9 @@ zsb_smp_worker( void *arg ) {
   wa->best_move = mv;
   wa->score = eval_info.score / 128;
   wa->node_count = (uint64_t)counter_value( &nodes );
+#ifdef ZSB_SMP_STATS
+  zsb_smp_stats_flush();
+#endif
 
   if ( wa->stop_flag && !force_return && ( eval_info.type == EXACT_EVAL ) ) {
     winner = atomic_exchange_explicit( wa->stop_flag, wa->thread_id + 1, memory_order_acq_rel );
@@ -232,7 +241,12 @@ zsb_end_solve_smp( const int *root_board, int side_to_move,
   zsb_smp_threads = threads;
   zsb_thread_id = 0;
   force_return = 0;
+  extern void zsb_reset_shared_wc( void );
   zsb_busy_clear();
+  zsb_reset_shared_wc();
+#ifdef ZSB_SMP_STATS
+  zsb_smp_stats_reset();
+#endif
 
   if ( threads == 1 ) {
     EvaluationType eval_info;
@@ -275,6 +289,18 @@ zsb_end_solve_smp( const int *root_board, int side_to_move,
   int win_idx = atomic_load_explicit( &stop_flag, memory_order_acquire ) - 1;
   if ( win_idx < 0 || win_idx >= threads )
     win_idx = 0;
+
+#ifdef ZSB_SMP_STATS
+  {
+    static int zsb_stat_pos = 0;
+    zsb_stat_pos++;
+    zsb_smp_stats_print( zsb_stat_pos );
+    fprintf( stderr, "  [WIN #%d] T%d | nodes:", zsb_stat_pos, win_idx );
+    for ( i = 0; i < threads; i++ )
+      fprintf( stderr, " T%d=%llu", i, (unsigned long long)args[i].node_count );
+    fprintf( stderr, "\n" );
+  }
+#endif
 
   *out_score = args[win_idx].score;
   *out_nodes = total_n;

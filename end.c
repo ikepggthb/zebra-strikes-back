@@ -170,6 +170,96 @@ zsb_check_ancestors( void ) {
 #endif
   return 0;
 }
+
+#include <stdatomic.h>
+
+/* [ZSB] Shared best (selectivity, window_center) across Pure Lazy SMP threads */
+static _Atomic unsigned int zsb_shared_wc = 0;
+
+void
+zsb_reset_shared_wc( void ) {
+  atomic_store_explicit( &zsb_shared_wc, 0, memory_order_relaxed );
+}
+
+static void
+zsb_publish_wc( int sel, int center ) {
+  unsigned int prio = (unsigned int)( ( MAX_SELECTIVITY + 1 ) - sel );
+  unsigned int packed = ( prio << 16 ) | (unsigned int)( ( center + 128 ) & 0xffff );
+  unsigned int cur = atomic_load_explicit( &zsb_shared_wc, memory_order_relaxed );
+
+  while ( prio > ( cur >> 16 ) ) {
+    if ( atomic_compare_exchange_weak_explicit( &zsb_shared_wc, &cur, packed,
+                                                memory_order_relaxed,
+                                                memory_order_relaxed ) )
+      break;
+  }
+}
+
+static int
+zsb_adopt_wc( int local_center ) {
+  unsigned int cur = atomic_load_explicit( &zsb_shared_wc, memory_order_relaxed );
+
+  if ( ( cur >> 16 ) > 0 )
+    return (int)( cur & 0xffffu ) - 128;
+  return local_center;
+}
+
+#ifdef ZSB_SMP_STATS
+#include <string.h>
+/* [ZSB] Diagnostic counters for Pure Lazy SMP duplicate-search analysis */
+typedef struct {
+  uint64_t ets_enter_sel0;
+  uint64_t ets_enter_selnz;
+  uint64_t ets_dup_sel0;
+  uint64_t ets_dup_selnz;
+  uint64_t ets_busy_defer;
+  uint64_t ets_defer_reenter;
+  uint64_t ets_watch_abort;
+  uint64_t ets_self_cutoff;
+  uint64_t ets_tt_hit_exact;
+  uint64_t parity_enter;
+  uint64_t parity_dup_busy;
+  uint64_t parity_cutoff;
+} ZsbSmpStats;
+
+static ZSB_TLS ZsbSmpStats zsb_stats;
+static _Atomic uint64_t zsb_gstats[12];
+
+void
+zsb_smp_stats_reset( void ) {
+  int i;
+  for ( i = 0; i < 12; i++ )
+    atomic_store_explicit( &zsb_gstats[i], 0, memory_order_relaxed );
+}
+
+void
+zsb_smp_stats_flush( void ) {
+  const uint64_t *p = (const uint64_t *)&zsb_stats;
+  int i;
+  for ( i = 0; i < 12; i++ )
+    atomic_fetch_add_explicit( &zsb_gstats[i], p[i], memory_order_relaxed );
+  memset( &zsb_stats, 0, sizeof( zsb_stats ) );
+}
+
+void
+zsb_smp_stats_print( int pos_idx ) {
+  uint64_t g[12];
+  int i;
+  for ( i = 0; i < 12; i++ )
+    g[i] = atomic_load_explicit( &zsb_gstats[i], memory_order_relaxed );
+  fprintf( stderr,
+           "  [STATS #%d] sel0=%llu(dup %llu %.1f%%) sel>0=%llu(dup %llu %.1f%%) "
+           "defer=%llu(re %llu) w_abort=%llu s_cut=%llu tt_hit=%llu\n",
+           pos_idx,
+           (unsigned long long)g[0], (unsigned long long)g[2],
+           g[0] ? 100.0 * g[2] / g[0] : 0.0,
+           (unsigned long long)g[1], (unsigned long long)g[3],
+           g[1] ? 100.0 * g[3] / g[1] : 0.0,
+           (unsigned long long)g[4], (unsigned long long)g[5],
+           (unsigned long long)g[6], (unsigned long long)g[7],
+           (unsigned long long)g[8] );
+}
+#endif
 /* [ZSB END] */
 
 /* Pseudo-probabilities corresponding to the percentiles.
@@ -1677,6 +1767,17 @@ end_tree_search( int level,
 #endif
 #if ZSB_SMP_BUSY
     if ( remains >= ZSB_BUSY_MIN_REMAINS ) {
+#ifdef ZSB_SMP_STATS
+      if ( selectivity == 0 ) {
+        zsb_stats.ets_enter_sel0++;
+        if ( zsb_busy_check( hash1, hash2, remains, selectivity, zsb_thread_id ) )
+          zsb_stats.ets_dup_sel0++;
+      } else {
+        zsb_stats.ets_enter_selnz++;
+        if ( zsb_busy_check( hash1, hash2, remains, selectivity, zsb_thread_id ) )
+          zsb_stats.ets_dup_selnz++;
+      }
+#endif
       busy_h1 = hash1;
       busy_h2 = hash2;
       zsb_busy_enter( busy_h1, busy_h2, remains, selectivity, zsb_thread_id );
@@ -1839,10 +1940,17 @@ end_tree_search( int level,
          ( !first || ( (zsb_thread_id > 0) && (level <= 3) ) ) &&
          ( deferred_count < 64 ) &&
          zsb_busy_check( hash1, hash2, remains - 1, selectivity, zsb_thread_id ) ) {
+#ifdef ZSB_SMP_STATS
+      zsb_stats.ets_busy_defer++;
+#endif
       unmake_move( side_to_move, move );
       deferred_moves[deferred_count++] = move;
       continue;
     }
+#ifdef ZSB_SMP_STATS
+    if ( in_deferred_pass )
+      zsb_stats.ets_defer_reenter++;
+#endif
 #endif
 
     (void) TestFlips_wrapper( move, my_bits, opp_bits );
@@ -2047,6 +2155,9 @@ zsb_exit:
     zsb_watch_count--;
 #if ZSB_SMP_WATCH
     if ( zsb_abort_id == my_watch_id ) {
+#ifdef ZSB_SMP_STATS
+      zsb_stats.ets_watch_abort++;
+#endif
       zsb_abort_id = -1;
       if ( level == 0 )
         best_end_root_move = zsb_abort_move;
@@ -2312,11 +2423,22 @@ end_game( int side_to_move,
     else {
       /* [ZSB] Pure Lazy SMP: stagger helper starting selectivity to pre-fill TT */
       int start_sel = MAX_SELECTIVITY;
+#ifndef ZSB_START_SEL_MODE
+#define ZSB_START_SEL_MODE  2
+#endif
+#if ZSB_START_SEL_MODE == 0
       if ( zsb_thread_id == 1 && start_sel > 6 ) start_sel = 6;
       else if ( zsb_thread_id == 2 && start_sel > 4 ) start_sel = 4;
       else if ( zsb_thread_id >= 3 && start_sel > 2 ) start_sel = 2;
+#elif ZSB_START_SEL_MODE == 1
+      if ( zsb_thread_id == 1 && start_sel > 8 ) start_sel = 8;
+      else if ( zsb_thread_id == 2 && start_sel > 7 ) start_sel = 7;
+      else if ( zsb_thread_id >= 3 && start_sel > 6 ) start_sel = 6;
+#endif
       for ( selectivity = start_sel; (selectivity > 0) &&
 	      !is_panic_abort() && !force_return; selectivity-- ) {
+	if ( zsb_smp_threads > 1 )
+	  last_window_center = zsb_adopt_wc( last_window_center );
 	alpha = last_window_center - 1;
 	beta = last_window_center + 1;
 
@@ -2354,6 +2476,8 @@ end_game( int side_to_move,
 	  break;
 
 	last_window_center = root_eval;
+	if ( zsb_smp_threads > 1 )
+	  zsb_publish_wc( selectivity, last_window_center );
 
 	if ( !is_panic_abort() && !force_return ) {
 	  any_search_result = TRUE;
@@ -2444,6 +2568,8 @@ end_game( int side_to_move,
     beta = +1;
   }
   else {
+    if ( zsb_smp_threads > 1 )
+      last_window_center = zsb_adopt_wc( last_window_center );
 #if ZSB_SMP_ASP
     /* [ZSB] Pure Lazy SMP: stagger helper aspiration centers to prove bounds in parallel */
     if ( zsb_smp_threads > 1 ) {
