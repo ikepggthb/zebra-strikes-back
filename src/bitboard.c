@@ -1,21 +1,22 @@
 /*
- * Zebra Strikes Back - Modern evolution of Zebra Othello/Reversi engine
- *
- * Original Zebra:
- *   Copyright (C) 1997-2005 Gunnar Andersson (gunnar@radagast.se)
- *   Contributions by Toshihiko Okuhara
- *
- * Zebra Strikes Back modifications:
- *   Copyright (C) 2026 Zebra Strikes Back contributors
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
- *
- * File: bitboard.c
- * Bitboard tables, portable flip, edge+full stability, and Zobrist init.
- */
+   File:          bitboard.c
+
+   Created:       November 21, 1999 (original Zebra)
+
+   Modified:      December 25, 2026 (Zebra Strikes Back)
+
+   Author:        Gunnar Andersson (gunnar@radagast.se)
+                  Toshihiko Okuhara
+                  Zebra Strikes Back contributors
+
+   Contents:      [Zebra-derived / ZSB] 64-bit bitboard tables, portable flip,
+                  edge+full stability pruning, Zobrist keys, and OBF I/O.
+
+   License:       GNU General Public License v2 or later (see COPYING).
+                  Original Zebra Copyright (C) 1997-2005 Gunnar Andersson.
+                  Zebra Strikes Back additions Copyright (C) 2026
+                  Zebra Strikes Back contributors.
+*/
 
 #include "bitboard.h"
 #include <stdio.h>

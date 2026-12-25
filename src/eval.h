@@ -1,27 +1,23 @@
 /*
- * Zebra Strikes Back - Modern evolution of Zebra Othello/Reversi engine
- *
- * Original Zebra:
- *   Copyright (C) 1997-2005 Gunnar Andersson (gunnar@radagast.se)
- *   Contributions by Toshihiko Okuhara
- *
- * Zebra Strikes Back modifications:
- *   Copyright (C) 2026 Zebra Strikes Back contributors
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
- *
- * File: eval.h
- * Authentic Zebra 11-type / 46-instance pattern evaluation evolved with:
- *   - 60-stage scalar linear pattern table (int16, 1/128-stone units)
- *   - Dual-perspective incremental ternary index updates (zero-copy pass/turn swap)
- *   - Z-Embed: 12-stage 4-dim int8 multidimensional pattern embeddings with:
- *       * Linear mode (classic Zebra baseline)
- *       * FM mode (lightweight zero-matrix second-order bilinear interaction)
- *       * Quantized MLP mode (48 -> 32 -> 1 int8->int32 AVX2/NEON/WASM friendly)
- */
+   File:          eval.h
+
+   Created:       July 4, 1997 (original Zebra patterns)
+
+   Modified:      December 25, 2026 (Zebra Strikes Back)
+
+   Author:        Gunnar Andersson (gunnar@radagast.se)
+                  Zebra Strikes Back contributors
+
+   Contents:      [Zebra-derived] 11-type / 46-instance pattern geometry.
+                  [ZSB] Dual-perspective incremental ternary index updates,
+                  60-stage scalar linear table, and Z-Embed 12-stage 4-dim
+                  int8 embeddings with FM and quantized MLP (48->32->1) heads.
+
+   License:       GNU General Public License v2 or later (see COPYING).
+                  Original Zebra Copyright (C) 1997-2005 Gunnar Andersson.
+                  Zebra Strikes Back additions Copyright (C) 2026
+                  Zebra Strikes Back contributors.
+*/
 
 #ifndef ZSB_EVAL_H
 #define ZSB_EVAL_H

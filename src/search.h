@@ -1,24 +1,22 @@
 /*
- * Zebra Strikes Back - Modern evolution of Zebra Othello/Reversi engine
- *
- * Original Zebra:
- *   Copyright (C) 1997-2005 Gunnar Andersson (gunnar@radagast.se)
- *   Contributions by Toshihiko Okuhara
- *
- * Zebra Strikes Back modifications:
- *   Copyright (C) 2026 Zebra Strikes Back contributors
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
- *
- * File: search.h
- * Modernized Zebra search: PVS, Iterative Deepening, Aspiration Window,
- * Enhanced Transposition Cutoff (ETC), Multi-ProbCut (MPC),
- * fast endgame exact solver (empties <= 13), and Lazy SMP with
- * sound cross-thread beta-cutoff propagation via shared TT.
- */
+   File:          search.h
+
+   Created:       July 1, 1997 (original Zebra)
+
+   Modified:      December 25, 2026 (Zebra Strikes Back)
+
+   Author:        Gunnar Andersson (gunnar@radagast.se)
+                  Zebra Strikes Back contributors
+
+   Contents:      [Zebra-derived] PVS, iterative deepening, MPC, endgame solver.
+                  [ZSB] ETC, MTD(f) endgame driver, persistent Lazy SMP pool,
+                  and sound bidirectional cross-thread TT cutoff propagation.
+
+   License:       GNU General Public License v2 or later (see COPYING).
+                  Original Zebra Copyright (C) 1997-2005 Gunnar Andersson.
+                  Zebra Strikes Back additions Copyright (C) 2026
+                  Zebra Strikes Back contributors.
+*/
 
 #ifndef ZSB_SEARCH_H
 #define ZSB_SEARCH_H

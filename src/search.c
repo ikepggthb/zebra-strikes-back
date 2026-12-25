@@ -1,30 +1,24 @@
 /*
- * Zebra Strikes Back - Modern evolution of Zebra Othello/Reversi engine
- *
- * Original Zebra:
- *   Copyright (C) 1997-2005 Gunnar Andersson (gunnar@radagast.se)
- *   Contributions by Toshihiko Okuhara
- *
- * Zebra Strikes Back modifications:
- *   Copyright (C) 2026 Zebra Strikes Back contributors
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
- *
- * File: search.c
- * Modernized Zebra search engine:
- *   - 64-bit PVS + Iterative Deepening + Aspiration Window
- *   - Enhanced Transposition Cutoff (ETC)
- *   - Zebra Multi-ProbCut (MPC) in midgame & endgame
- *   - Dedicated endgame exact solver (empties <= 13) with:
- *       * specialized 1..4 empties bitboard solver
- *       * 4-quadrant region_parity + fastest-first ordering
- *       * stability pruning
- *       * thread-local endgame TT (6..11 empties)
- *   - Lazy SMP with sound cross-thread beta-cutoff propagation via shared TT
- */
+   File:          search.c
+
+   Created:       July 1, 1997 (original Zebra midgame.c / end.c)
+
+   Modified:      December 25, 2026 (Zebra Strikes Back)
+
+   Author:        Gunnar Andersson (gunnar@radagast.se)
+                  Zebra Strikes Back contributors
+
+   Contents:      [Zebra-derived] PVS, iterative deepening, Multi-ProbCut (MPC),
+                  4-quadrant region_parity, fastest-first, stability pruning.
+                  [ZSB] 64-bit endgame solver (empties <= 13), ETC, MTD(f) driver,
+                  persistent Lazy SMP pool, root TT pre-skip, and bidirectional
+                  cross-thread TT cutoff propagation (beta cutoff + fail-low).
+
+   License:       GNU General Public License v2 or later (see COPYING).
+                  Original Zebra Copyright (C) 1997-2005 Gunnar Andersson.
+                  Zebra Strikes Back additions Copyright (C) 2026
+                  Zebra Strikes Back contributors.
+*/
 
 #include "search.h"
 #include <pthread.h>
@@ -61,10 +55,22 @@ static inline int clamp_score(int x, int lo, int hi) {
     return x < lo ? lo : (x > hi ? hi : x);
 }
 
-/* Sound cross-thread stop + ancestor TT beta-cutoff check.
- * Invoked only every 4096 nodes (ctx->nodes & ZSB_CHECK_MASK) == 0.
- * Returns true if the current subtree should immediately unwind. */
-static bool check_abort_and_cutoffs(SearchCtx *ctx, int ply) {
+/* [ZSB BEGIN] Bidirectional cross-thread TT cutoff propagation */
+
+/*
+   CHECK_ABORT_AND_CUTOFFS
+   [ZSB] Invoked only every 4096 nodes ((ctx->nodes & ZSB_CHECK_MASK) == 0).
+   Checks the global stop flag, optional time limit, and active ancestor
+   frames in the shared lock-free TT. If another thread proved either:
+     - lower >= f->beta  (beta cutoff), or
+     - upper <= f->alpha (fail-low),
+   with matching domain bit (0x80), depth >= f->depth, and equal or stricter
+   selectivity, this unwinds cleanly to ply K without writing intermediate
+   aborted frames to the TT.
+*/
+
+static bool
+check_abort_and_cutoffs( SearchCtx *ctx, int ply ) {
     if (atomic_load_explicit(ctx->stop_flag, memory_order_relaxed)) {
         ctx->abort_to_ply = 0;
         ctx->abort_score  = 0;
@@ -951,8 +957,17 @@ static int root_endgame(SearchCtx *ctx, uint64_t P, uint64_t O,
     return best;
 }
 
-static int root_endgame_mtdf(SearchCtx *ctx, uint64_t P, uint64_t O,
-                             int *best_move_out, int guess) {
+/* [ZSB BEGIN] Exact MTD(f) null-window endgame driver */
+
+/*
+   ROOT_ENDGAME_MTDF
+   [ZSB] Drives root_endgame with null-window probes [beta-1, beta] seeded
+   from the warm-up midgame estimate GUESS, tightening [lo, hi] until exact.
+*/
+
+static int
+root_endgame_mtdf( SearchCtx *ctx, uint64_t P, uint64_t O,
+                   int *best_move_out, int guess ) {
     int lo = -64, hi = 64;
     int g = clamp_score(guess, -64, 64);
     int bm = ZSB_NO_MOVE;
@@ -969,9 +984,11 @@ static int root_endgame_mtdf(SearchCtx *ctx, uint64_t P, uint64_t O,
     return lo;
 }
 
-/* ============================================================================
- * Persistent Lazy SMP Thread Pool (zero pthread_create/join overhead per move)
- * ============================================================================ */
+/* [ZSB END] Exact MTD(f) null-window endgame driver */
+
+
+
+/* [ZSB BEGIN] Persistent Lazy SMP thread pool (zero create/join per move) */
 
 #define ZSB_MAX_THREADS 64
 

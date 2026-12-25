@@ -1,21 +1,21 @@
 /*
- * Zebra Strikes Back - Modern evolution of Zebra Othello/Reversi engine
- *
- * Original Zebra:
- *   Copyright (C) 1997-2005 Gunnar Andersson (gunnar@radagast.se)
- *   Contributions by Toshihiko Okuhara
- *
- * Zebra Strikes Back modifications:
- *   Copyright (C) 2026 Zebra Strikes Back contributors
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
- *
- * File: main.c
- * CLI entry point, self-tests, OBF solver, benchmarks, and match protocol.
- */
+   File:          main.c
+
+   Created:       December 25, 2026
+
+   Modified:      December 25, 2026
+
+   Author:        Zebra Strikes Back contributors
+                  (Based on Zebra by Gunnar Andersson & Toshihiko Okuhara)
+
+   Contents:      [ZSB] CLI entry point, self-tests (perft, SIMD parity,
+                  EvalState, TT, SMP), OBF benchmark solver, and line protocol.
+
+   License:       GNU General Public License v2 or later (see COPYING).
+                  Original Zebra Copyright (C) 1997-2005 Gunnar Andersson.
+                  Zebra Strikes Back additions Copyright (C) 2026
+                  Zebra Strikes Back contributors.
+*/
 
 #include <stdio.h>
 #include <stdlib.h>

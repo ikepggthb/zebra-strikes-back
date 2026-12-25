@@ -1,22 +1,22 @@
 /*
- * Zebra Strikes Back - Modern evolution of Zebra Othello/Reversi engine
- *
- * Original Zebra:
- *   Copyright (C) 1997-2005 Gunnar Andersson (gunnar@radagast.se)
- *   Contributions by Toshihiko Okuhara
- *
- * Zebra Strikes Back modifications:
- *   Copyright (C) 2026 Zebra Strikes Back contributors
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
- *
- * File: eval.c
- * Authentic Zebra 11-type / 46-instance pattern geometry, incremental updates,
- * Z-Embed FM & Quantized MLP inference (AVX2 + portable fallback).
- */
+   File:          eval.c
+
+   Created:       July 4, 1997 (original Zebra patterns.c)
+
+   Modified:      December 25, 2026 (Zebra Strikes Back)
+
+   Author:        Gunnar Andersson (gunnar@radagast.se)
+                  Zebra Strikes Back contributors
+
+   Contents:      [Zebra-derived] Authentic 11-type / 46-instance pattern geometry.
+                  [ZSB] Incremental dual-perspective ternary index updates,
+                  Z-Embed FM bilinear head, and AVX2 quantized MLP head.
+
+   License:       GNU General Public License v2 or later (see COPYING).
+                  Original Zebra Copyright (C) 1997-2005 Gunnar Andersson.
+                  Zebra Strikes Back additions Copyright (C) 2026
+                  Zebra Strikes Back contributors.
+*/
 
 #include "eval.h"
 #include <stdio.h>
@@ -320,8 +320,19 @@ ZSB_INLINE int clamp_i(int x, int lo, int hi) {
     return x < lo ? lo : (x > hi ? hi : x);
 }
 
-static int eval_mlp_head(const EvalModel *m, int estage, const uint32_t *idx,
-                         int my_mob, int opp_mob, int my_discs, int corner_diff) {
+/* [ZSB BEGIN] Z-Embed nonlinear multidimensional embedding heads */
+
+/*
+   EVAL_MLP_HEAD
+   [ZSB] Quantized 48 -> 32 -> 1 Clamped-ReLU residual MLP head using
+   4-dim int8 pattern embeddings (11 types x 4 dims = 44) plus 4 global
+   board features (my_mob, opp_mob, my_discs, corner_diff).
+   Uses AVX2 _mm256_maddubs_epi16 / _mm256_madd_epi16 when available.
+*/
+
+static int
+eval_mlp_head( const EvalModel *m, int estage, const uint32_t *idx,
+               int my_mob, int opp_mob, int my_discs, int corner_diff ) {
     int16_t acc[ZSB_NUM_PAT_TYPES * ZSB_EMB_DIM];
     memset(acc, 0, sizeof(acc));
 
@@ -391,8 +402,16 @@ static int eval_mlp_head(const EvalModel *m, int estage, const uint32_t *idx,
     return out >> 6;
 }
 
-static int eval_fm_head(const EvalModel *m, int estage, const uint32_t *idx) {
-    /* Lightweight Factorization Machine: 0.5 * sum_d ((sum_i e_id)^2 - sum_i e_id^2) */
+
+
+/*
+   EVAL_FM_HEAD
+   [ZSB] Lightweight Factorization Machine residual head (no hidden matrix):
+   0.5 * sum_d ( (sum_i e_{i,d})^2 - sum_i e_{i,d}^2 ).
+*/
+
+static int
+eval_fm_head( const EvalModel *m, int estage, const uint32_t *idx ) {
     int32_t sum_v[ZSB_EMB_DIM] = {0, 0, 0, 0};
     int32_t sum_sq[ZSB_EMB_DIM] = {0, 0, 0, 0};
 
@@ -415,8 +434,19 @@ static int eval_fm_head(const EvalModel *m, int estage, const uint32_t *idx) {
     return out;
 }
 
-int zsb_eval_full(const EvalModel *m, const EvalState *st,
-                  uint64_t P, uint64_t O, int my_mob, int opp_mob, int empties) {
+/* [ZSB END] Z-Embed nonlinear multidimensional embedding heads */
+
+
+
+/*
+   ZSB_EVAL_FULL
+   [Zebra-derived / ZSB] Evaluates the board in 1/128-stone units from the
+   side-to-move perspective using precomputed mobility and empty counts.
+*/
+
+int
+zsb_eval_full( const EvalModel *m, const EvalState *st,
+               uint64_t P, uint64_t O, int my_mob, int opp_mob, int empties ) {
     int stage = 60 - empties;
     if (stage < 0) stage = 0;
     if (stage >= ZSB_NUM_STAGES) stage = ZSB_NUM_STAGES - 1;
@@ -437,6 +467,7 @@ int zsb_eval_full(const EvalModel *m, const EvalState *st,
     score += m->mob_w[stage][mob_idx];
     score += m->disc_w[stage][disc_idx];
 
+    /* [ZSB] Optional Z-Embed nonlinear residual head */
     if (m->has_embed) {
         int estage = stage / (ZSB_NUM_STAGES / ZSB_EMB_STAGES);
         if (estage >= ZSB_EMB_STAGES) estage = ZSB_EMB_STAGES - 1;
@@ -452,7 +483,15 @@ int zsb_eval_full(const EvalModel *m, const EvalState *st,
     return clamp_i(score, -ZSB_EVAL_WIN + 1, ZSB_EVAL_WIN - 1);
 }
 
-int zsb_eval(const EvalModel *m, const EvalState *st, uint64_t P, uint64_t O) {
+
+
+/*
+   ZSB_EVAL
+   [Zebra-derived / ZSB] Convenience wrapper computing mobilities and empties.
+*/
+
+int
+zsb_eval( const EvalModel *m, const EvalState *st, uint64_t P, uint64_t O ) {
     int my_mob  = zsb_popcount64(zsb_get_moves(P, O));
     int opp_mob = zsb_popcount64(zsb_get_moves(O, P));
     int empties = zsb_popcount64(~(P | O));

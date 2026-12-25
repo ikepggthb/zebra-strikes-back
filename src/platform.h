@@ -1,22 +1,22 @@
 /*
- * Zebra Strikes Back - Modern evolution of Zebra Othello/Reversi engine
- *
- * Original Zebra:
- *   Copyright (C) 1997-2005 Gunnar Andersson (gunnar@radagast.se)
- *   Contributions by Toshihiko Okuhara
- *
- * Zebra Strikes Back modifications:
- *   Copyright (C) 2026 Zebra Strikes Back contributors
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
- *
- * File: platform.h
- * Portable SIMD/CPU/compiler abstraction targeting x86-64 (AVX2/BMI2),
- * ARM64 (NEON), and WebAssembly (SIMD128).
- */
+   File:          platform.h
+
+   Created:       December 25, 2026
+
+   Modified:      December 25, 2026
+
+   Author:        Zebra Strikes Back contributors
+                  (Based on Zebra by Gunnar Andersson & Toshihiko Okuhara)
+
+   Contents:      [ZSB] Portable SIMD, CPU, and compiler abstraction layer
+                  targeting x86-64 (AVX2/BMI2), ARM64 (NEON), and WebAssembly
+                  (SIMD128).
+
+   License:       GNU General Public License v2 or later (see COPYING).
+                  Original Zebra Copyright (C) 1997-2005 Gunnar Andersson.
+                  Zebra Strikes Back additions Copyright (C) 2026
+                  Zebra Strikes Back contributors.
+*/
 
 #ifndef ZSB_PLATFORM_H
 #define ZSB_PLATFORM_H

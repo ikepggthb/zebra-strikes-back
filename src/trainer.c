@@ -1,28 +1,25 @@
 /*
- * Zebra Strikes Back - Modern evolution of Zebra Othello/Reversi engine
- *
- * Original Zebra:
- *   Copyright (C) 1997-2005 Gunnar Andersson (gunnar@radagast.se)
- *   Contributions by Toshihiko Okuhara
- *
- * Zebra Strikes Back modifications:
- *   Copyright (C) 2026 Zebra Strikes Back contributors
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
- *
- * File: trainer.c
- * High-speed evaluation trainer for Zebra Strikes Back:
- *   - Supports game transcript conversion (--convert-games)
- *   - Supports Egaroucid labeled board format (--convert-egaroucid)
- *   - Stage 1: Multi-threaded (Hogwild) AdaGrad for 60-stage Linear Zebra
- *              pattern table + mobility + disc diff + bias with L2 shrinkage
- *   - Stage 2: Residual training for Z-Embed 4-dim embeddings + FM head
- *              and quantized 48 -> 32 -> 1 ReLU MLP head
- *   - Validation-best checkpointing for every head (Linear, FM, Z-Embed MLP)
- */
+   File:          trainer.c
+
+   Created:       December 25, 2026
+
+   Modified:      December 25, 2026
+
+   Author:        Zebra Strikes Back contributors
+                  (Based on Zebra by Gunnar Andersson & Toshihiko Okuhara)
+
+   Contents:      [ZSB] High-speed evaluation trainer:
+                  - Game transcript converter (--convert-games)
+                  - Egaroucid labeled board converter (--convert-egaroucid)
+                  - 4-thread Hogwild AdaGrad for 60-stage linear pattern table
+                  - Residual training for Z-Embed FM and quantized MLP (48->32->1)
+                  - Validation-best checkpointing for every evaluation head.
+
+   License:       GNU General Public License v2 or later (see COPYING).
+                  Original Zebra Copyright (C) 1997-2005 Gunnar Andersson.
+                  Zebra Strikes Back additions Copyright (C) 2026
+                  Zebra Strikes Back contributors.
+*/
 
 #include <dirent.h>
 #include <math.h>
