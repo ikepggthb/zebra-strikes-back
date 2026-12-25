@@ -393,6 +393,11 @@ zsb_tt_store_internal( unsigned int code1, unsigned int code2,
 
   uint64_t nd = zsb_pack_tt_data( score, m0, m1, draft, selectivity, flags );
   ZsbTTSlot *slot = &zsb_tt_table[base + target];
+  if ( victim_same ) {
+    uint64_t cur_d = atomic_load_explicit( &slot->data, memory_order_relaxed );
+    if ( cur_d == nd )
+      return;
+  }
   atomic_store_explicit( &slot->key_xor_data, key64 ^ nd, memory_order_relaxed );
   atomic_store_explicit( &slot->data, nd, memory_order_relaxed );
 }

@@ -1217,7 +1217,7 @@ solve_parity_hash_high( BitBoard my_bits,
     }
 
     /* [ZSB BEGIN] Cross-thread TT cutoff propagation (exact domain, no TT write) */
-    if ( (zsb_smp_threads > 1) && (empties >= 10) ) {
+    if ( (zsb_smp_threads > 1) && (empties >= 11) ) {
       HashEntry tt_check;
 
       find_hash( &tt_check, ENDGAME_MODE );
@@ -1777,13 +1777,13 @@ end_tree_search( int level,
     if ( is_panic_abort() || force_return )
       return SEARCH_ABORT;
 
-    /* [ZSB BEGIN] Cross-thread TT cutoff propagation in end_tree_search() */
-    if ( (zsb_smp_threads > 1) && use_hash && (selectivity == 0) && (remains >= 13) ) {
+    /* [ZSB BEGIN] Cross-thread TT cutoff propagation (exact or tighter selectivity) */
+    if ( (zsb_smp_threads > 1) && use_hash && (remains >= 13) ) {
       HashEntry tt_check;
 
       find_hash( &tt_check, ENDGAME_MODE );
       if ( (tt_check.draft >= remains) &&
-	   (tt_check.selectivity == 0) &&
+	   (tt_check.selectivity <= selectivity) &&
 	   (tt_check.flags & ENDGAME_SCORE) ) {
 	if ( (tt_check.flags & (EXACT_VALUE | LOWER_BOUND)) &&
 	     (tt_check.eval >= beta) ) {
@@ -2140,8 +2140,13 @@ end_game( int side_to_move,
 	  send_solve_status( empties, side_to_move, eval_info );
 	}
       }
-    else
-      for ( selectivity = MAX_SELECTIVITY; (selectivity > 0) &&
+    else {
+      /* [ZSB] Pure Lazy SMP: stagger helper starting selectivity to pre-fill TT */
+      int start_sel = MAX_SELECTIVITY;
+      if ( zsb_thread_id == 1 && start_sel > 6 ) start_sel = 6;
+      else if ( zsb_thread_id == 2 && start_sel > 4 ) start_sel = 4;
+      else if ( zsb_thread_id >= 3 && start_sel > 2 ) start_sel = 2;
+      for ( selectivity = start_sel; (selectivity > 0) &&
 	      !is_panic_abort() && !force_return; selectivity-- ) {
 	alpha = last_window_center - 1;
 	beta = last_window_center + 1;
@@ -2197,6 +2202,7 @@ end_game( int side_to_move,
 	  }
 	}
       }
+    }
   }
   else
     selectivity = 0;

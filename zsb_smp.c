@@ -187,22 +187,24 @@ typedef struct {
 static void *
 zsb_smp_worker( void *arg ) {
   ZsbWorkerArgs *wa = (ZsbWorkerArgs *)arg;
+  int mv;
+  int winner;
   EvaluationType eval_info;
 
   zsb_thread_id = wa->thread_id;
   zsb_init_thread_board( wa->root_board, wa->side_to_move );
   set_output_mode( FALSE );
 
-  /* Note: helper threads run the exact same end_game() sharing the lock-free TT.
-     Because force_return is shared, setting it stops all helpers promptly. */
-  wa->best_move = end_game( wa->side_to_move, FALSE, FALSE, FALSE, 0, &eval_info );
+  /* [ZSB] Pure Lazy SMP: first thread to prove an exact result wins and stops others */
+  mv = end_game( wa->side_to_move, FALSE, FALSE, FALSE, 0, &eval_info );
+  wa->best_move = mv;
   wa->score = eval_info.score / 128;
   wa->node_count = (uint64_t)counter_value( &nodes );
 
-  /* If thread 0 finished first, signal helpers to abort promptly */
-  if ( wa->thread_id == 0 && wa->stop_flag ) {
-    atomic_store_explicit( wa->stop_flag, 1, memory_order_release );
-    force_return = 1;
+  if ( wa->stop_flag && !force_return && ( eval_info.type == EXACT_EVAL ) ) {
+    winner = atomic_exchange_explicit( wa->stop_flag, wa->thread_id + 1, memory_order_acq_rel );
+    if ( winner == 0 )
+      force_return = 1;
   }
 
   return NULL;
@@ -212,8 +214,8 @@ zsb_smp_worker( void *arg ) {
 
 /*
    ZSB_END_SOLVE_SMP
-   [ZSB] Solves a single position using 1..N Lazy SMP threads running
-   original Zebra's end_game().
+   [ZSB] Solves a single position using 1..N pure Lazy SMP threads running
+   original Zebra's end_game() on the shared lock-free TT.
 */
 
 static int
@@ -269,9 +271,13 @@ zsb_end_solve_smp( const int *root_board, int side_to_move,
   for ( i = 0; i < threads; i++ )
     total_n += args[i].node_count;
 
-  *out_score = args[0].score;
+  int win_idx = atomic_load_explicit( &stop_flag, memory_order_acquire ) - 1;
+  if ( win_idx < 0 || win_idx >= threads )
+    win_idx = 0;
+
+  *out_score = args[win_idx].score;
   *out_nodes = total_n;
-  return args[0].best_move;
+  return args[win_idx].best_move;
 }
 
 
