@@ -1046,6 +1046,31 @@ solve_parity_hash( BitBoard my_bits,
 
 
 
+/*
+   ZSB_HASH_DIFF_BB
+   [ZSB] Computes exact Zobrist hash delta from the 64-bit flip mask without
+   calling DoFlips_hash / UndoFlips or touching board[] / flip_stack[].
+*/
+
+static inline void
+zsb_hash_diff_bb( int zsq, int color, uint64_t my_before, uint64_t my_after,
+                  unsigned int *out_d1, unsigned int *out_d2 ) {
+  uint64_t flips = ( my_after ^ my_before ) ^ ( 1ULL << zsb_sq_to_64[zsq] );
+  unsigned int d1 = hash_put_value1[color][zsq];
+  unsigned int d2 = hash_put_value2[color][zsq];
+
+  while ( flips != 0 ) {
+    int fz = zsb_sq_from_64[zsb_ctz64( flips )];
+    flips &= flips - 1;
+    d1 ^= hash_flip1[fz];
+    d2 ^= hash_flip2[fz];
+  }
+  *out_d1 = d1;
+  *out_d2 = d2;
+}
+
+
+
 static int
 solve_parity_hash_high( BitBoard my_bits,
 			BitBoard opp_bits,
@@ -1235,11 +1260,8 @@ solve_parity_hash_high( BitBoard my_bits,
 
   sq = move_order[best_index];
 
-  (void) DoFlips_hash( sq, color );
-
-  board[sq] = color;
-  diff1 = hash_update1 ^ hash_put_value1[color][sq];
-  diff2 = hash_update2 ^ hash_put_value2[color][sq];
+  /* [ZSB] Bitboard Zobrist delta (eliminates DoFlips_hash/UndoFlips/board[]) */
+  zsb_hash_diff_bb( sq, color, my_bits.u64, best_new_my_bits.u64, &diff1, &diff2 );
   hash1 ^= diff1;
   hash2 ^= diff2;
 
@@ -1260,10 +1282,8 @@ solve_parity_hash_high( BitBoard my_bits,
 				     -beta, -alpha, oppcol, empties - 1,
 				     new_disc_diff, TRUE );
 
-  UndoFlips( best_flipped, oppcol );
   hash1 ^= diff1;
   hash2 ^= diff2;
-  board[sq] = EMPTY;
 
   region_parity ^= quadrant_mask[sq];
 
@@ -1316,10 +1336,8 @@ solve_parity_hash_high( BitBoard my_bits,
     cached_opp[best_index] = cached_opp[i];
     cached_flips[best_index] = cached_flips[i];
 
-    (void) DoFlips_hash( sq, color );
-    board[sq] = color;
-    diff1 = hash_update1 ^ hash_put_value1[color][sq];
-    diff2 = hash_update2 ^ hash_put_value2[color][sq];
+    /* [ZSB] Bitboard Zobrist delta (eliminates DoFlips_hash/UndoFlips/board[]) */
+    zsb_hash_diff_bb( sq, color, my_bits.u64, bb_flips.u64, &diff1, &diff2 );
     hash1 ^= diff1;
     hash2 ^= diff2;
 
@@ -1327,10 +1345,8 @@ solve_parity_hash_high( BitBoard my_bits,
     /* [ZSB] Defer busy sibling subtrees at empties >= 12 to avoid duplicate work */
     if ( (zsb_smp_threads > 1) && (empties >= 12) &&
          zsb_busy_check( hash1, hash2, empties - 1, 0, zsb_thread_id ) ) {
-      UndoFlips( flipped, oppcol );
       hash1 ^= diff1;
       hash2 ^= diff2;
-      board[sq] = EMPTY;
       def_sq[def_count] = sq;
       def_flips[def_count] = flipped;
       def_my[def_count] = bb_flips;
@@ -1358,10 +1374,8 @@ solve_parity_hash_high( BitBoard my_bits,
 
     region_parity ^= quadrant_mask[sq];
 
-    UndoFlips( flipped, oppcol );
     hash1 ^= diff1;
     hash2 ^= diff2;
-    board[sq] = EMPTY;
 
     end_move_list[pred].succ = sq;
     end_move_list[succ].pred = sq;
@@ -1426,10 +1440,8 @@ solve_parity_hash_high( BitBoard my_bits,
     bb_flips = def_my[i];
     new_opp_bits = def_opp[i];
 
-    (void) DoFlips_hash( sq, color );
-    board[sq] = color;
-    diff1 = hash_update1 ^ hash_put_value1[color][sq];
-    diff2 = hash_update2 ^ hash_put_value2[color][sq];
+    /* [ZSB] Bitboard Zobrist delta (eliminates DoFlips_hash/UndoFlips/board[]) */
+    zsb_hash_diff_bb( sq, color, my_bits.u64, bb_flips.u64, &diff1, &diff2 );
     hash1 ^= diff1;
     hash2 ^= diff2;
     region_parity ^= quadrant_mask[sq];
@@ -1444,10 +1456,8 @@ solve_parity_hash_high( BitBoard my_bits,
                                   oppcol, empties - 1, new_disc_diff, TRUE );
 
     region_parity ^= quadrant_mask[sq];
-    UndoFlips( flipped, oppcol );
     hash1 ^= diff1;
     hash2 ^= diff2;
-    board[sq] = EMPTY;
     end_move_list[pred].succ = sq;
     end_move_list[succ].pred = sq;
 
