@@ -712,13 +712,30 @@ int
 zsb_eval_zebra_board( const int *zboard, int side_to_move ) {
   uint64_t B = 0ULL, W = 0ULL;
   uint64_t P, O;
-  int r, c;
+  int r;
   const uint32_t *idx;
 
   /* [ZSB] Zebra board[] -> (B, W) bitboard conversion (BLACKSQ=0, WHITESQ=2) */
+#if ZSB_HAS_AVX2
+  {
+    const __m256i v0 = _mm256_setzero_si256();
+    const __m256i v2 = _mm256_set1_epi32( 2 );
+
+    for ( r = 0; r < 8; r++ ) {
+      __m256i rv = _mm256_loadu_si256( (const __m256i *)( zboard + 10 * ( r + 1 ) + 1 ) );
+      uint64_t bm = (uint64_t)(unsigned int)_mm256_movemask_ps(
+                      _mm256_castsi256_ps( _mm256_cmpeq_epi32( rv, v0 ) ) );
+      uint64_t wm = (uint64_t)(unsigned int)_mm256_movemask_ps(
+                      _mm256_castsi256_ps( _mm256_cmpeq_epi32( rv, v2 ) ) );
+      B |= bm << ( r << 3 );
+      W |= wm << ( r << 3 );
+    }
+  }
+#else
   for ( r = 0; r < 8; r++ ) {
     const int *row = zboard + 10 * ( r + 1 ) + 1;
     uint64_t bm = 0ULL, wm = 0ULL;
+    int c;
     for ( c = 0; c < 8; c++ ) {
       int v = row[c];
       uint64_t bit = 1ULL << c;
@@ -730,6 +747,7 @@ zsb_eval_zebra_board( const int *zboard, int side_to_move ) {
     B |= bm << ( r << 3 );
     W |= wm << ( r << 3 );
   }
+#endif
 
   /* [ZSB BEGIN] Incremental XOR-diff update of dual-perspective EvalState */
   if ( !g_zsb_cache_valid ) {
