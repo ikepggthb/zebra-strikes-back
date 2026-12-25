@@ -162,13 +162,15 @@ void
 zsb_busy_clear( void );
 
 void
-zsb_busy_enter( unsigned int code1, unsigned int code2 );
+zsb_busy_enter( unsigned int code1, unsigned int code2,
+                int draft, int selectivity, int tid );
 
 void
-zsb_busy_leave( unsigned int code1, unsigned int code2 );
+zsb_busy_leave( unsigned int code1, unsigned int code2, int tid );
 
 int
-zsb_busy_check( unsigned int code1, unsigned int code2 );
+zsb_busy_check( unsigned int code1, unsigned int code2,
+                int draft, int selectivity, int tid );
 /* [ZSB END] */
 
 

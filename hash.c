@@ -351,6 +351,10 @@ set_hash_transformation( unsigned int trans1, unsigned int trans2 ) {
    [ZSB] Lock-free 4-way XOR-keyed store with depth-preferred replacement.
 */
 
+#ifndef ZSB_TT_PROTECT
+#define ZSB_TT_PROTECT  1
+#endif
+
 static INLINE void
 zsb_tt_store_internal( unsigned int code1, unsigned int code2,
                        int score, int m0, int m1, int flags,
@@ -360,6 +364,10 @@ zsb_tt_store_internal( unsigned int code1, unsigned int code2,
   int target = -1;
   int victim = 0;
   int victim_draft = 256;
+  int victim_sel = 15;
+  int victim_flags = 0;
+  int victim_eval = 0;
+  int victim_prio = 0x7fffffff;
   int victim_same = 0;
   int w;
 
@@ -368,21 +376,71 @@ zsb_tt_store_internal( unsigned int code1, unsigned int code2,
     uint64_t kd = atomic_load_explicit( &slot->key_xor_data, memory_order_relaxed );
     uint64_t d  = atomic_load_explicit( &slot->data, memory_order_relaxed );
     int sd = (int)( ( d >> 48 ) & 0x3fu );
+    int ss = (int)( ( d >> 54 ) & 0xfu );
+    int sf = (int)( ( d >> 58 ) & 0x3fu );
     if ( ( kd ^ d ) == key64 ) {
       target = w;
       victim_draft = sd;
+      victim_sel = ss;
+      victim_flags = sf;
+      victim_eval = (int)(int32_t)( d & 0xffffffffu );
       victim_same = 1;
       break;
     }
+#if ZSB_TT_PROTECT
+    /* [ZSB] Prefer empty slots first, then protect exact endgame proofs */
+    int prio = ( d == 0 ) ? -1 :
+               ( sd << 2 ) + ( ( ss == 0 ) ? 2 : 0 ) + ( ( sf & EXACT_VALUE ) ? 1 : 0 );
+    if ( prio < victim_prio ) {
+      victim_prio = prio;
+      victim_draft = sd;
+      victim_sel = ss;
+      victim_flags = sf;
+      victim = w;
+    }
+#else
     if ( sd < victim_draft ) {
       victim_draft = sd;
       victim = w;
     }
+#endif
   }
   if ( target < 0 )
     target = victim;
 
   int change_encouragement = ( flags & EXACT_VALUE ) ? 2 : 0;
+#if ZSB_TT_PROTECT
+  if ( victim_same ) {
+    /* [ZSB] Monotonic protection: never downgrade exactness or bound strength */
+    if ( ( victim_draft > draft ) && ( victim_sel <= selectivity ) )
+      return;
+    if ( victim_draft == draft ) {
+      if ( victim_sel < selectivity )
+        return;
+      if ( victim_sel == selectivity ) {
+        if ( ( victim_flags & EXACT_VALUE ) && !( flags & EXACT_VALUE ) )
+          return;
+        if ( !( flags & EXACT_VALUE ) ) {
+          if ( ( victim_flags & LOWER_BOUND ) && ( flags & LOWER_BOUND ) &&
+               ( score <= victim_eval ) )
+            return;
+          if ( ( victim_flags & UPPER_BOUND ) && ( flags & UPPER_BOUND ) &&
+               ( score >= victim_eval ) )
+            return;
+        }
+      }
+    }
+    if ( victim_draft > draft + change_encouragement + 2 )
+      return;
+  } else {
+    /* [ZSB] Protect exact endgame cutoffs from selective eviction */
+    if ( ( victim_sel == 0 ) && ( victim_flags & ENDGAME_SCORE ) &&
+         ( selectivity > 0 ) && ( draft <= victim_draft + 4 ) )
+      return;
+    if ( victim_draft > draft + change_encouragement + REPLACEMENT_OFFSET )
+      return;
+  }
+#else
   if ( victim_same ) {
     if ( victim_draft > draft + change_encouragement + 2 )
       return;
@@ -390,6 +448,7 @@ zsb_tt_store_internal( unsigned int code1, unsigned int code2,
     if ( victim_draft > draft + change_encouragement + REPLACEMENT_OFFSET )
       return;
   }
+#endif
 
   uint64_t nd = zsb_pack_tt_data( score, m0, m1, draft, selectivity, flags );
   ZsbTTSlot *slot = &zsb_tt_table[base + target];
@@ -507,11 +566,17 @@ find_hash( HashEntry *entry, int reverse_mode ) {
 
 /* [ZSB BEGIN] Lock-free TT bucket watch & in-flight busy table for pure Lazy SMP */
 
-#define ZSB_BUSY_BITS  13
+#define ZSB_BUSY_BITS  12
 #define ZSB_BUSY_SIZE  ( 1u << ZSB_BUSY_BITS )
 #define ZSB_BUSY_MASK  ( ZSB_BUSY_SIZE - 1u )
 
-static _Atomic uint64_t zsb_busy_table[ZSB_BUSY_SIZE];
+typedef struct {
+  _Atomic uint64_t key;   /* full 64-bit key (LSB forced to 1) */
+  _Atomic uint32_t mask;  /* active thread bitmask (1u << (tid & 31)) */
+  _Atomic uint32_t ds;    /* bits 0..7: draft, 8..15: selectivity */
+} ZsbBusySlot;
+
+static ZsbBusySlot zsb_busy_table[ZSB_BUSY_SIZE];
 
 
 
@@ -600,45 +665,88 @@ void
 zsb_busy_clear( void ) {
   unsigned int i;
 
-  for ( i = 0; i < ZSB_BUSY_SIZE; i++ )
-    atomic_store_explicit( &zsb_busy_table[i], 0, memory_order_relaxed );
+  for ( i = 0; i < ZSB_BUSY_SIZE; i++ ) {
+    atomic_store_explicit( &zsb_busy_table[i].key, 0, memory_order_relaxed );
+    atomic_store_explicit( &zsb_busy_table[i].mask, 0, memory_order_relaxed );
+    atomic_store_explicit( &zsb_busy_table[i].ds, 0, memory_order_relaxed );
+  }
 }
 
 
 
 /*
    ZSB_BUSY_ENTER / ZSB_BUSY_LEAVE / ZSB_BUSY_CHECK
-   Advisory lock-free tracking of positions currently being searched.
-   LSB is forced to 1 so 0 unambiguously represents an empty slot.
+   Wait-free advisory tracking of (position, draft, selectivity) currently
+   being searched. Each thread owns its own bit in `mask` so leaving never
+   prematurely clears another thread's occupancy.
 */
 
 void
-zsb_busy_enter( unsigned int code1, unsigned int code2 ) {
+zsb_busy_enter( unsigned int code1, unsigned int code2,
+                int draft, int selectivity, int tid ) {
   unsigned int idx = ( code1 ^ code2 ) & ZSB_BUSY_MASK;
   uint64_t key64 = ( ( (uint64_t)code1 << 32 ) | (uint64_t)code2 ) | 1ULL;
+  uint32_t bit = 1u << ( (unsigned int)tid & 31u );
+  uint32_t new_ds = ( (uint32_t)( draft & 0xff ) ) |
+                    ( (uint32_t)( selectivity & 0xff ) << 8 );
+  ZsbBusySlot *slot = &zsb_busy_table[idx];
+  uint32_t cur_mask = atomic_load_explicit( &slot->mask, memory_order_relaxed );
 
-  atomic_store_explicit( &zsb_busy_table[idx], key64, memory_order_relaxed );
+  if ( cur_mask == 0 ) {
+    atomic_store_explicit( &slot->key, key64, memory_order_relaxed );
+    atomic_store_explicit( &slot->ds, new_ds, memory_order_relaxed );
+    atomic_fetch_or_explicit( &slot->mask, bit, memory_order_relaxed );
+  }
+  else if ( atomic_load_explicit( &slot->key, memory_order_relaxed ) == key64 ) {
+    uint32_t cur_ds = atomic_load_explicit( &slot->ds, memory_order_relaxed );
+    int cur_d = (int)( cur_ds & 0xffu );
+    int cur_s = (int)( ( cur_ds >> 8 ) & 0xffu );
+
+    atomic_fetch_or_explicit( &slot->mask, bit, memory_order_relaxed );
+    if ( ( draft > cur_d ) || ( ( draft == cur_d ) && ( selectivity < cur_s ) ) )
+      atomic_store_explicit( &slot->ds, new_ds, memory_order_relaxed );
+  }
 }
 
 
 
 void
-zsb_busy_leave( unsigned int code1, unsigned int code2 ) {
+zsb_busy_leave( unsigned int code1, unsigned int code2, int tid ) {
   unsigned int idx = ( code1 ^ code2 ) & ZSB_BUSY_MASK;
   uint64_t key64 = ( ( (uint64_t)code1 << 32 ) | (uint64_t)code2 ) | 1ULL;
+  uint32_t bit = 1u << ( (unsigned int)tid & 31u );
+  ZsbBusySlot *slot = &zsb_busy_table[idx];
 
-  if ( atomic_load_explicit( &zsb_busy_table[idx], memory_order_relaxed ) == key64 )
-    atomic_store_explicit( &zsb_busy_table[idx], 0, memory_order_relaxed );
+  if ( atomic_load_explicit( &slot->key, memory_order_relaxed ) == key64 )
+    atomic_fetch_and_explicit( &slot->mask, ~bit, memory_order_relaxed );
 }
 
 
 
 int
-zsb_busy_check( unsigned int code1, unsigned int code2 ) {
+zsb_busy_check( unsigned int code1, unsigned int code2,
+                int draft, int selectivity, int tid ) {
   unsigned int idx = ( code1 ^ code2 ) & ZSB_BUSY_MASK;
-  uint64_t key64 = ( ( (uint64_t)code1 << 32 ) | (uint64_t)code2 ) | 1ULL;
+  uint32_t bit = 1u << ( (unsigned int)tid & 31u );
+  ZsbBusySlot *slot = &zsb_busy_table[idx];
+  uint32_t cur_mask = atomic_load_explicit( &slot->mask, memory_order_relaxed );
+  uint64_t key64;
+  uint32_t cur_ds;
+  int cur_d, cur_s;
 
-  return atomic_load_explicit( &zsb_busy_table[idx], memory_order_relaxed ) == key64;
+  /* Fastest path: empty or only our own bit set */
+  if ( ( cur_mask & ~bit ) == 0 )
+    return 0;
+
+  key64 = ( ( (uint64_t)code1 << 32 ) | (uint64_t)code2 ) | 1ULL;
+  if ( atomic_load_explicit( &slot->key, memory_order_relaxed ) != key64 )
+    return 0;
+
+  cur_ds = atomic_load_explicit( &slot->ds, memory_order_relaxed );
+  cur_d = (int)( cur_ds & 0xffu );
+  cur_s = (int)( ( cur_ds >> 8 ) & 0xffu );
+
+  return ( cur_d >= draft ) && ( cur_s <= selectivity );
 }
 
 /* [ZSB END] */

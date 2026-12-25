@@ -132,6 +132,12 @@ static ZSB_TLS unsigned int region_parity;
 #ifndef ZSB_SMP_BUSY
 #define ZSB_SMP_BUSY   1
 #endif
+#ifndef ZSB_BUSY_MIN_REMAINS
+#define ZSB_BUSY_MIN_REMAINS  13
+#endif
+#ifndef ZSB_SMP_ASP
+#define ZSB_SMP_ASP    0
+#endif
 
 #define ZSB_MAX_WATCH  6
 
@@ -1670,10 +1676,10 @@ end_tree_search( int level,
     }
 #endif
 #if ZSB_SMP_BUSY
-    if ( remains >= 14 ) {
+    if ( remains >= ZSB_BUSY_MIN_REMAINS ) {
       busy_h1 = hash1;
       busy_h2 = hash2;
-      zsb_busy_enter( busy_h1, busy_h2 );
+      zsb_busy_enter( busy_h1, busy_h2, remains, selectivity, zsb_thread_id );
       did_enter_busy = 1;
     }
 #endif
@@ -1828,10 +1834,11 @@ end_tree_search( int level,
 
     /* [ZSB] Pure Lazy SMP: defer child positions currently searched by other threads */
 #if ZSB_SMP_BUSY
-    if ( !in_deferred_pass && (zsb_smp_threads > 1) && use_hash && (remains >= 14) &&
+    if ( !in_deferred_pass && (zsb_smp_threads > 1) && use_hash &&
+         (remains >= ZSB_BUSY_MIN_REMAINS) &&
          ( !first || ( (zsb_thread_id > 0) && (level <= 3) ) ) &&
          ( deferred_count < 64 ) &&
-         zsb_busy_check( hash1, hash2 ) ) {
+         zsb_busy_check( hash1, hash2, remains - 1, selectivity, zsb_thread_id ) ) {
       unmake_move( side_to_move, move );
       deferred_moves[deferred_count++] = move;
       continue;
@@ -2035,7 +2042,7 @@ end_tree_search( int level,
 zsb_exit:
   /* [ZSB BEGIN] Always unwind in-flight busy entry and ancestor watch */
   if ( did_enter_busy )
-    zsb_busy_leave( busy_h1, busy_h2 );
+    zsb_busy_leave( busy_h1, busy_h2, zsb_thread_id );
   if ( did_push_watch ) {
     zsb_watch_count--;
 #if ZSB_SMP_WATCH
@@ -2437,6 +2444,16 @@ end_game( int side_to_move,
     beta = +1;
   }
   else {
+#if ZSB_SMP_ASP
+    /* [ZSB] Pure Lazy SMP: stagger helper aspiration centers to prove bounds in parallel */
+    if ( zsb_smp_threads > 1 ) {
+      static const int asp_off[4] = { 0, 2, -2, 4 };
+      int center = last_window_center + asp_off[zsb_thread_id & 3];
+      if ( center > 62 ) center = 62;
+      if ( center < -62 ) center = -62;
+      last_window_center = center;
+    }
+#endif
     alpha = last_window_center - 1;
     beta = last_window_center + 1;
   }
