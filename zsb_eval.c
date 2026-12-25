@@ -661,9 +661,51 @@ zsb_eval_zebra_patterns( const int *z_row_pattern,
 }
 
 
+/* [ZSB BEGIN] Thread-local XOR-diff incremental EvalState cache */
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#  define ZSB_EVAL_TLS _Thread_local
+#elif defined(__GNUC__) || defined(__clang__)
+#  define ZSB_EVAL_TLS __thread
+#else
+#  define ZSB_EVAL_TLS
+#endif
+
+static ZSB_EVAL_TLS uint64_t g_zsb_prev_B = 0ULL;
+static ZSB_EVAL_TLS uint64_t g_zsb_prev_W = 0ULL;
+static ZSB_EVAL_TLS int g_zsb_cache_valid = 0;
+static ZSB_EVAL_TLS EvalState g_zsb_cached_st;
+
+
+/*
+   ZSB_APPLY_PAT_DELTA
+   [ZSB] Applies incremental ternary index deltas (db for Black perspective,
+   dw for White perspective) for every square set in MASK.
+*/
+
+static void
+zsb_apply_pat_delta( EvalState *st, uint64_t mask, int db, int dw ) {
+  int sq, n, i;
+  const PatUpdate *u;
+
+  while ( mask ) {
+    sq = zsb_pop_lsb( &mask );
+    n = zsb_sq_update_count[sq];
+    u = zsb_sq_updates[sq];
+    for ( i = 0; i < n; i++ ) {
+      int p3 = (int)u[i].pow3;
+      int inst = u[i].inst;
+      st->idx[0][inst] = (uint32_t)( (int)st->idx[0][inst] + db * p3 );
+      st->idx[1][inst] = (uint32_t)( (int)st->idx[1][inst] + dw * p3 );
+    }
+  }
+}
+/* [ZSB END] */
+
+
 /*
    ZSB_EVAL_ZEBRA_BOARD
-   [ZSB] Evaluates a Zebra board array (fallback when row_pattern is unavailable).
+   [ZSB] Evaluates a Zebra board array using thread-local XOR-diff
+   incremental pattern index updates (zero sync bugs across make/unmake).
 */
 
 int
@@ -671,9 +713,9 @@ zsb_eval_zebra_board( const int *zboard, int side_to_move ) {
   uint64_t B = 0ULL, W = 0ULL;
   uint64_t P, O;
   int r, c;
-  uint32_t idx[ZSB_NUM_PAT_INST];
+  const uint32_t *idx;
 
-  /* [ZSB] Unrolled Zebra board[] -> (B, W) bitboard conversion (BLACKSQ=0, WHITESQ=2) */
+  /* [ZSB] Zebra board[] -> (B, W) bitboard conversion (BLACKSQ=0, WHITESQ=2) */
   for ( r = 0; r < 8; r++ ) {
     const int *row = zboard + 10 * ( r + 1 ) + 1;
     uint64_t bm = 0ULL, wm = 0ULL;
@@ -689,16 +731,56 @@ zsb_eval_zebra_board( const int *zboard, int side_to_move ) {
     W |= wm << ( r << 3 );
   }
 
+  /* [ZSB BEGIN] Incremental XOR-diff update of dual-perspective EvalState */
+  if ( !g_zsb_cache_valid ) {
+    zsb_eval_state_set( &g_zsb_cached_st, B, W );
+    g_zsb_prev_B = B;
+    g_zsb_prev_W = W;
+    g_zsb_cache_valid = 1;
+  }
+  else {
+    uint64_t B_add = B & ~g_zsb_prev_B;
+    uint64_t B_rem = g_zsb_prev_B & ~B;
+    uint64_t W_add = W & ~g_zsb_prev_W;
+    uint64_t W_rem = g_zsb_prev_W & ~W;
+    uint64_t any_chg = B_add | B_rem | W_add | W_rem;
+
+    if ( any_chg ) {
+      if ( zsb_popcount64( any_chg ) > 16 ) {
+        zsb_eval_state_set( &g_zsb_cached_st, B, W );
+      }
+      else {
+        uint64_t flip_to_b = B_add & W_rem;
+        uint64_t flip_to_w = W_add & B_rem;
+        uint64_t pure_b_add = B_add & ~W_rem;
+        uint64_t pure_b_rem = B_rem & ~W_add;
+        uint64_t pure_w_add = W_add & ~B_rem;
+        uint64_t pure_w_rem = W_rem & ~B_add;
+
+        if ( flip_to_b )  zsb_apply_pat_delta( &g_zsb_cached_st, flip_to_b,  +1, -1 );
+        if ( flip_to_w )  zsb_apply_pat_delta( &g_zsb_cached_st, flip_to_w,  -1, +1 );
+        if ( pure_b_add ) zsb_apply_pat_delta( &g_zsb_cached_st, pure_b_add, +2, +1 );
+        if ( pure_b_rem ) zsb_apply_pat_delta( &g_zsb_cached_st, pure_b_rem, -2, -1 );
+        if ( pure_w_add ) zsb_apply_pat_delta( &g_zsb_cached_st, pure_w_add, +1, +2 );
+        if ( pure_w_rem ) zsb_apply_pat_delta( &g_zsb_cached_st, pure_w_rem, -1, -2 );
+      }
+      g_zsb_prev_B = B;
+      g_zsb_prev_W = W;
+    }
+  }
+  /* [ZSB END] */
+
   if ( side_to_move == 0 ) {
     P = B;
     O = W;
+    g_zsb_cached_st.side = 0;
   }
   else {
     P = W;
     O = B;
+    g_zsb_cached_st.side = 1;
   }
-
-  zsb_eval_single_perspective( idx, P, O );
+  idx = g_zsb_cached_st.idx[g_zsb_cached_st.side];
 
   int my_mob  = zsb_popcount64( zsb_gen_moves( P, O ) );
   int opp_mob = zsb_popcount64( zsb_gen_moves( O, P ) );
@@ -726,9 +808,6 @@ zsb_eval_zebra_board( const int *zboard, int side_to_move ) {
     return clamp_i( score, -ZSB_EVAL_WIN + 1, ZSB_EVAL_WIN - 1 );
   }
 
-  EvalState st;
-  memcpy( st.idx[0], idx, sizeof( idx ) );
-  st.side = 0;
-  return zsb_eval_full( &g_zsb_model, &st, P, O, my_mob, opp_mob, empties );
+  return zsb_eval_full( &g_zsb_model, &g_zsb_cached_st, P, O, my_mob, opp_mob, empties );
 }
 /* [ZSB END] */
