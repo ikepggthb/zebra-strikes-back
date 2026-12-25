@@ -1778,7 +1778,7 @@ end_tree_search( int level,
       return SEARCH_ABORT;
 
     /* [ZSB BEGIN] Cross-thread TT cutoff propagation in end_tree_search() */
-    if ( (zsb_smp_threads > 1) && use_hash && (remains >= 13) ) {
+    if ( (zsb_smp_threads > 1) && use_hash && (selectivity == 0) && (remains >= 13) ) {
       HashEntry tt_check;
 
       find_hash( &tt_check, ENDGAME_MODE );
@@ -1841,64 +1841,6 @@ end_tree_search( int level,
       best_list[best_list_length++] = move;
 
     first = FALSE;
-
-    /* [ZSB BEGIN] Multi-level YBWC: split remaining sibling moves if workers are idle */
-    if ( (zsb_smp_threads > 1) && (remains >= 12) && (level <= 10) && (best < beta) &&
-	 (atomic_load_explicit( &zsb_idle_workers, memory_order_relaxed ) > 0) ) {
-      int rem_moves[64];
-      int rem_count = 0;
-      int ri, rj;
-
-      /* Collect remaining moves (move_index + 1 .. move_count - 1) */
-      for ( ri = move_index + 1; ri < move_count[disks_played]; ri++ )
-	rem_moves[rem_count++] = move_list[disks_played][ri];
-
-      if ( rem_count >= 2 ) {
-	int ybwc_best = best;
-	int ybwc_mv = ( level == 0 ) ? best_end_root_move : pv[level][level];
-	int ybwc_sc = *selective_cutoff;
-
-	/* Sort remaining moves descending by evals[disks_played] */
-	for ( ri = 0; ri < rem_count - 1; ri++ ) {
-	  int best_j = ri;
-	  for ( rj = ri + 1; rj < rem_count; rj++ )
-	    if ( evals[disks_played][rem_moves[rj]] > evals[disks_played][rem_moves[best_j]] )
-	      best_j = rj;
-	  if ( best_j != ri ) {
-	    int tmp = rem_moves[ri];
-	    rem_moves[ri] = rem_moves[best_j];
-	    rem_moves[best_j] = tmp;
-	  }
-	}
-
-	if ( zsb_ybwc_split( board, side_to_move, level, exp_depth, remains,
-			     my_bits, opp_bits, alpha, beta, selectivity,
-			     use_hash, rem_moves, rem_count,
-			     &ybwc_best, &ybwc_mv, &ybwc_sc ) ) {
-	  if ( ybwc_best > best ) {
-	    best = ybwc_best;
-	    if ( level == 0 )
-	      best_end_root_move = ybwc_mv;
-	    pv[level][level] = ybwc_mv;
-	    pv_depth[level] = level + 1;
-	  }
-	  *selective_cutoff = ybwc_sc;
-	  if ( use_hash ) {
-	    int flags = ENDGAME_SCORE;
-	    if ( best >= beta )
-	      flags |= LOWER_BOUND;
-	    else if ( best > alpha )
-	      flags |= EXACT_VALUE;
-	    else
-	      flags |= UPPER_BOUND;
-	    add_hash( ENDGAME_MODE, best, ybwc_mv, flags, remains,
-		      *selective_cutoff ? selectivity : 0 );
-	  }
-	  return best;
-	}
-      }
-    }
-    /* [ZSB END] */
   }
 
 #if CHECK_HASH_CODES && defined( TEXT_BASED )
@@ -2612,36 +2554,4 @@ get_earliest_full_solve( void ) {
 void
 set_output_mode( int full ) {
   full_output_mode = full;
-}
-
-
-/*
-   ZSB_END_TREE_SEARCH_CHILD
-   [ZSB] Public trampoline into static end_tree_search() for YBWC workers.
-*/
-
-int
-zsb_end_tree_search_child( int level,
-                           int max_depth,
-                           BitBoard my_bits,
-                           BitBoard opp_bits,
-                           int side_to_move,
-                           int alpha,
-                           int beta,
-                           int selectivity,
-                           int *selective_cutoff,
-                           int void_legal ) {
-  return end_tree_search( level, max_depth, my_bits, opp_bits, side_to_move,
-                          alpha, beta, selectivity, selective_cutoff, void_legal );
-}
-
-
-/*
-   ZSB_PREPARE_END_STATE
-   [ZSB] Initializes thread-local end_move_list and region_parity from SRC_BOARD.
-*/
-
-void
-zsb_prepare_end_state( const int *src_board ) {
-  prepare_to_solve( src_board );
 }
