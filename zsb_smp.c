@@ -67,6 +67,12 @@ typedef struct {
   int remains;
   int node_board[128];
   int side_to_move;
+  int sp_disks_played;
+  int sp_pc[3];
+  int sp_row_pat[8];
+  int sp_col_pat[8];
+  unsigned int sp_h1;
+  unsigned int sp_h2;
   BitBoard my_bits;
   BitBoard opp_bits;
   int beta;
@@ -170,14 +176,35 @@ typedef struct {
   int **saved_fs;
 } ZsbSavedState;
 
+/*
+   ZSB_SYNC_HELPER_BOARD
+   [ZSB] Fast helper sync: copies board, hash, and piece counts from the split
+   point without calling setup_search() (~47 KB memset) or recomputing patterns.
+*/
+
+static void
+zsb_sync_helper_board( const ZsbSplitPoint *sp ) {
+  memcpy( board, sp->node_board, sizeof( board ) );
+  memcpy( row_pattern, sp->sp_row_pat, sizeof( row_pattern ) );
+  memcpy( col_pattern, sp->sp_col_pat, sizeof( col_pattern ) );
+  disks_played = sp->sp_disks_played;
+  piece_count[BLACKSQ][disks_played] = sp->sp_pc[BLACKSQ];
+  piece_count[WHITESQ][disks_played] = sp->sp_pc[WHITESQ];
+  piece_count[EMPTY][disks_played]   = sp->sp_pc[EMPTY];
+  hash1 = sp->sp_h1;
+  hash2 = sp->sp_h2;
+  init_flip_stack();
+  zsb_prepare_end_state( board );
+}
+
+
 static void
 zsb_sp_execute( ZsbSplitPoint *sp, int tid ) {
   uint64_t n_start = 0;
   int is_helper = ( tid != 0 );
 
   if ( is_helper ) {
-    zsb_init_thread_board( sp->node_board, sp->side_to_move );
-    zsb_prepare_end_state( board );
+    zsb_sync_helper_board( sp );
     n_start = (uint64_t)counter_value( &nodes );
   }
 
@@ -260,6 +287,8 @@ static void *
 zsb_pool_worker_loop( void *arg ) {
   int tid = *(int *)arg;
   zsb_thread_id = tid;
+  /* [ZSB] Initialize per-thread search tables once (not on every split point) */
+  setup_search();
 
   for ( ;; ) {
     ZsbSplitPoint *best_sp = NULL;
@@ -431,7 +460,15 @@ zsb_ybwc_split( const int *node_board,
     return 0;
 
   memcpy( sp->node_board, node_board, sizeof( sp->node_board ) );
+  memcpy( sp->sp_row_pat, row_pattern, sizeof( sp->sp_row_pat ) );
+  memcpy( sp->sp_col_pat, col_pattern, sizeof( sp->sp_col_pat ) );
   sp->side_to_move = side_to_move;
+  sp->sp_disks_played = disks_played;
+  sp->sp_pc[BLACKSQ] = piece_count[BLACKSQ][disks_played];
+  sp->sp_pc[WHITESQ] = piece_count[WHITESQ][disks_played];
+  sp->sp_pc[EMPTY]   = piece_count[EMPTY][disks_played];
+  sp->sp_h1 = hash1;
+  sp->sp_h2 = hash2;
   sp->level = level;
   sp->exp_depth = exp_depth;
   sp->remains = remains;
