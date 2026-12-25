@@ -1837,16 +1837,24 @@ end_tree_search( int level,
 
           find_hash( &etc_entry, ENDGAME_MODE );
 	  if ( (etc_entry.flags & ENDGAME_SCORE) &&
-	       (etc_entry.draft >= empties - 1) &&
+	       (etc_entry.draft >= remains - 1) &&
 	       (etc_entry.selectivity <= selectivity) &&
 	       (etc_entry.flags & (UPPER_BOUND | EXACT_VALUE)) &&
 	       (etc_entry.eval <= -beta) ) {
-
-	    /* Immediate cutoff from this move, move it up front */
-
-	    for ( j = best_list_length - 1; j >= 1; j-- )
-	      best_list[j] = best_list[j - 1];
-	    best_list[0] = entry.move[i];
+	    /* [ZSB] Immediate true ETC beta-cutoff return on hash move */
+	    int cut_val = -etc_entry.eval;
+	    unmake_move( side_to_move, entry.move[i] );
+	    *selective_cutoff = ( etc_entry.selectivity > 0 );
+	    if ( level == 0 )
+	      best_end_root_move = entry.move[i];
+	    pv[level][level] = entry.move[i];
+	    pv_depth[level] = level + 1;
+	    update_best_list( best_list, entry.move[i], best_list_length - 1,
+			      &best_list_length, level == 0 );
+	    add_hash_extended( ENDGAME_MODE, cut_val, best_list,
+			       ENDGAME_SCORE | LOWER_BOUND, remains,
+			       *selective_cutoff ? selectivity : 0 );
+	    return cut_val;
 	  }
 	  unmake_move( side_to_move, entry.move[i] );
 	}
@@ -1939,12 +1947,27 @@ end_tree_search( int level,
 
               find_hash( &etc_entry, ENDGAME_MODE );
 	      if ( (etc_entry.flags & ENDGAME_SCORE) &&
-		   (etc_entry.draft >= empties - 1) ) {
+		   (etc_entry.draft >= remains - 1) ) {
 		curr_val += 384;
 		if ( etc_entry.selectivity <= selectivity ) {
 		  if ( (etc_entry.flags & (UPPER_BOUND | EXACT_VALUE)) &&
-		       (etc_entry.eval <= -beta) )
-		    curr_val = GOOD_TRANSPOSITION_EVAL;
+		       (etc_entry.eval <= -beta) ) {
+		    /* [ZSB] Immediate true ETC beta-cutoff return */
+		    int cut_val = -etc_entry.eval;
+		    unmake_move( side_to_move, move );
+		    *selective_cutoff = ( etc_entry.selectivity > 0 );
+		    if ( level == 0 )
+		      best_end_root_move = move;
+		    pv[level][level] = move;
+		    pv_depth[level] = level + 1;
+		    update_best_list( best_list, move, 0, &best_list_length,
+				      level == 0 );
+		    add_hash_extended( ENDGAME_MODE, cut_val, best_list,
+				       ENDGAME_SCORE | LOWER_BOUND, remains,
+				       *selective_cutoff ? selectivity : 0 );
+		    ret_val = cut_val;
+		    goto zsb_exit;
+		  }
 		  if ( (etc_entry.flags & LOWER_BOUND) &&
 		       (etc_entry.eval >= -alpha) )
 		    curr_val -= 640;
