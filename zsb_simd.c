@@ -25,7 +25,7 @@ int8_t zsb_sq_from_64[64];
 
 uint64_t zsb_line_flip_mask[64][4];
 #if ZSB_HAS_AVX2
-uint64_t zsb_flip_mask_avx2[64][4];
+ZSB_ALIGN(32) uint64_t zsb_flip_mask_avx2[64][4];
 #endif
 #if ZSB_HAS_BMI2
 uint64_t zsb_bmi2_line_mask[64][4];
@@ -135,6 +135,9 @@ zsb_simd_init( void ) {
       }
 
       zsb_line_flip_mask[sq][d] = mask;
+#if ZSB_HAS_AVX2
+      zsb_flip_mask_avx2[sq][d] = mask;
+#endif
 #if ZSB_HAS_BMI2
       /* Only build 1D PEXT/PDEP mask when line has >= 3 squares total (pos + >=2 others) */
       if ( idx >= 3 ) {

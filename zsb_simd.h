@@ -34,7 +34,7 @@ extern int8_t zsb_sq_from_64[64];
 /* [ZSB] Line-flip and last-flip lookup tables */
 extern uint64_t zsb_line_flip_mask[64][4];
 #if ZSB_HAS_AVX2
-extern uint64_t zsb_flip_mask_avx2[64][4];
+extern ZSB_ALIGN(32) uint64_t zsb_flip_mask_avx2[64][4];
 #endif
 #if ZSB_HAS_BMI2
 extern uint64_t zsb_bmi2_line_mask[64][4];
@@ -271,15 +271,61 @@ zsb_flip_bmi2( int sq64, uint64_t P, uint64_t O ) {
 #endif
 
 
+#if ZSB_HAS_AVX2
+/*
+   ZSB_FLIP_AVX2
+   [ZSB] Branchless 4-axis AVX2 flip using 2 KB L1d-resident line masks
+   and parallel Kogge-Stone ray fill (zero _pext/_pdep, zero branches).
+*/
+
+ZSB_INLINE uint64_t
+zsb_flip_avx2( int sq64, uint64_t P, uint64_t O ) {
+  const __m256i shift  = _mm256_set_epi64x( 7, 9, 8, 1 );
+  const __m256i shift2 = _mm256_set_epi64x( 14, 18, 16, 2 );
+  const __m256i mask   = _mm256_load_si256( (const __m256i *)zsb_flip_mask_avx2[sq64] );
+  const __m256i mO     = _mm256_and_si256( _mm256_set1_epi64x( (long long)O ), mask );
+  const __m256i mP     = _mm256_and_si256( _mm256_set1_epi64x( (long long)P ), mask );
+  const __m256i vSQ    = _mm256_set1_epi64x( (long long)( 1ULL << sq64 ) );
+  const __m256i zero   = _mm256_setzero_si256();
+
+  /* Upper rays (increasing bit index) */
+  __m256i fL = _mm256_and_si256( mO, _mm256_sllv_epi64( vSQ, shift ) );
+  fL = _mm256_or_si256( fL, _mm256_and_si256( mO, _mm256_sllv_epi64( fL, shift ) ) );
+  __m256i pL = _mm256_and_si256( mO, _mm256_sllv_epi64( mO, shift ) );
+  fL = _mm256_or_si256( fL, _mm256_and_si256( pL, _mm256_sllv_epi64( fL, shift2 ) ) );
+  fL = _mm256_or_si256( fL, _mm256_and_si256( pL, _mm256_sllv_epi64( fL, shift2 ) ) );
+  __m256i outL = _mm256_and_si256( mP, _mm256_sllv_epi64( fL, shift ) );
+  fL = _mm256_andnot_si256( _mm256_cmpeq_epi64( outL, zero ), fL );
+
+  /* Lower rays (decreasing bit index) */
+  __m256i fR = _mm256_and_si256( mO, _mm256_srlv_epi64( vSQ, shift ) );
+  fR = _mm256_or_si256( fR, _mm256_and_si256( mO, _mm256_srlv_epi64( fR, shift ) ) );
+  __m256i pR = _mm256_and_si256( mO, _mm256_srlv_epi64( mO, shift ) );
+  fR = _mm256_or_si256( fR, _mm256_and_si256( pR, _mm256_srlv_epi64( fR, shift2 ) ) );
+  fR = _mm256_or_si256( fR, _mm256_and_si256( pR, _mm256_srlv_epi64( fR, shift2 ) ) );
+  __m256i outR = _mm256_and_si256( mP, _mm256_srlv_epi64( fR, shift ) );
+  fR = _mm256_andnot_si256( _mm256_cmpeq_epi64( outR, zero ), fR );
+
+  __m256i fl = _mm256_or_si256( fL, fR );
+  __m128i lo = _mm_or_si128( _mm256_castsi256_si128( fl ),
+                             _mm256_extracti128_si256( fl, 1 ) );
+  lo = _mm_or_si128( lo, _mm_srli_si128( lo, 8 ) );
+  return (uint64_t)_mm_cvtsi128_si64( lo );
+}
+#endif
+
+
 /*
    ZSB_FLIP
-   [ZSB] Dispatches to BMI2 or portable flip calculation.
+   [ZSB] Dispatches to AVX2 (branchless L1d), BMI2, or portable flip.
    Returns 0 if sq64 is illegal; otherwise returns bitboard of flipped discs.
 */
 
 ZSB_INLINE uint64_t
 zsb_flip( int sq64, uint64_t P, uint64_t O ) {
-#if ZSB_HAS_BMI2
+#if ZSB_HAS_AVX2
+  return zsb_flip_avx2( sq64, P, O );
+#elif ZSB_HAS_BMI2
   return zsb_flip_bmi2( sq64, P, O );
 #else
   return zsb_flip_portable( sq64, P, O );
