@@ -1,0 +1,460 @@
+/*
+ * Zebra Strikes Back - Modern evolution of Zebra Othello/Reversi engine
+ *
+ * Original Zebra:
+ *   Copyright (C) 1997-2005 Gunnar Andersson (gunnar@radagast.se)
+ *   Contributions by Toshihiko Okuhara
+ *
+ * Zebra Strikes Back modifications:
+ *   Copyright (C) 2026 Zebra Strikes Back contributors
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * File: eval.c
+ * Authentic Zebra 11-type / 46-instance pattern geometry, incremental updates,
+ * Z-Embed FM & Quantized MLP inference (AVX2 + portable fallback).
+ */
+
+#include "eval.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+const uint8_t zsb_pat_type[ZSB_NUM_PAT_INST] = {
+    0, 0, 0, 0,                   /* AFILEX  (0..3)   */
+    1, 1, 1, 1,                   /* BFILE   (4..7)   */
+    2, 2, 2, 2,                   /* CFILE   (8..11)  */
+    3, 3, 3, 3,                   /* DFILE   (12..15) */
+    4, 4,                         /* DIAG8   (16..17) */
+    5, 5, 5, 5,                   /* DIAG7   (18..21) */
+    6, 6, 6, 6,                   /* DIAG6   (22..25) */
+    7, 7, 7, 7,                   /* DIAG5   (26..29) */
+    8, 8, 8, 8,                   /* DIAG4   (30..33) */
+    9, 9, 9, 9,                   /* CORNER33 (34..37) */
+    10, 10, 10, 10, 10, 10, 10, 10 /* CORNER42 (38..45) */
+};
+
+const uint32_t zsb_pat_size[ZSB_NUM_PAT_TYPES] = {
+    59049, 6561, 6561, 6561, 6561, 2187, 729, 243, 81, 19683, 6561
+};
+
+const uint32_t zsb_pat_offset[ZSB_NUM_PAT_TYPES] = {
+    0,
+    59049,
+    59049 + 6561,
+    59049 + 6561 * 2,
+    59049 + 6561 * 3,
+    59049 + 6561 * 4,
+    59049 + 6561 * 4 + 2187,
+    59049 + 6561 * 4 + 2187 + 729,
+    59049 + 6561 * 4 + 2187 + 729 + 243,
+    59049 + 6561 * 4 + 2187 + 729 + 243 + 81,
+    59049 + 6561 * 4 + 2187 + 729 + 243 + 81 + 19683
+};
+
+const uint8_t zsb_pat_len[ZSB_NUM_PAT_TYPES] = {
+    10, 8, 8, 8, 8, 7, 6, 5, 4, 9, 8
+};
+
+PatUpdate zsb_sq_updates[64][10];
+uint8_t   zsb_sq_update_count[64];
+
+static const uint16_t k_pow3[10] = { 1, 3, 9, 27, 81, 243, 729, 2187, 6561, 19683 };
+
+static uint8_t g_pat_pos[ZSB_NUM_PAT_INST];
+
+static void add_pat_sq(int inst, int r, int c) {
+    int sq = ZSB_SQ(r, c);
+    int k = g_pat_pos[inst]++;
+    int n = zsb_sq_update_count[sq]++;
+    zsb_sq_updates[sq][n].inst = (uint8_t)inst;
+    zsb_sq_updates[sq][n].pow3 = k_pow3[k];
+}
+
+static void add_line(int inst, int r0, int c0, int dr, int dc, int len) {
+    for (int i = 0; i < len; i++) {
+        add_pat_sq(inst, r0 + i * dr, c0 + i * dc);
+    }
+}
+
+void zsb_eval_init_tables(void) {
+    static bool done = false;
+    if (done) return;
+    done = true;
+
+    memset(zsb_sq_updates, 0, sizeof(zsb_sq_updates));
+    memset(zsb_sq_update_count, 0, sizeof(zsb_sq_update_count));
+    memset(g_pat_pos, 0, sizeof(g_pat_pos));
+
+    /* AFILEX: 8 edge squares + 2 adjacent X-squares (exact Zebra definition) */
+    add_line(0, 0, 0, 1, 0, 8); add_pat_sq(0, 1, 1); add_pat_sq(0, 6, 1);
+    add_line(1, 0, 7, 1, 0, 8); add_pat_sq(1, 1, 6); add_pat_sq(1, 6, 6);
+    add_line(2, 0, 0, 0, 1, 8); add_pat_sq(2, 1, 1); add_pat_sq(2, 1, 6);
+    add_line(3, 7, 0, 0, 1, 8); add_pat_sq(3, 6, 1); add_pat_sq(3, 6, 6);
+
+    /* BFILE */
+    add_line(4, 0, 1, 1, 0, 8);
+    add_line(5, 0, 6, 1, 0, 8);
+    add_line(6, 1, 0, 0, 1, 8);
+    add_line(7, 6, 0, 0, 1, 8);
+
+    /* CFILE */
+    add_line(8,  0, 2, 1, 0, 8);
+    add_line(9,  0, 5, 1, 0, 8);
+    add_line(10, 2, 0, 0, 1, 8);
+    add_line(11, 5, 0, 0, 1, 8);
+
+    /* DFILE */
+    add_line(12, 0, 3, 1, 0, 8);
+    add_line(13, 0, 4, 1, 0, 8);
+    add_line(14, 3, 0, 0, 1, 8);
+    add_line(15, 4, 0, 0, 1, 8);
+
+    /* DIAG8 */
+    add_line(16, 0, 0, 1,  1, 8);
+    add_line(17, 0, 7, 1, -1, 8);
+
+    /* DIAG7 */
+    add_line(18, 0, 1, 1,  1, 7);
+    add_line(19, 1, 0, 1,  1, 7);
+    add_line(20, 0, 6, 1, -1, 7);
+    add_line(21, 1, 7, 1, -1, 7);
+
+    /* DIAG6 */
+    add_line(22, 0, 2, 1,  1, 6);
+    add_line(23, 2, 0, 1,  1, 6);
+    add_line(24, 0, 5, 1, -1, 6);
+    add_line(25, 2, 7, 1, -1, 6);
+
+    /* DIAG5 */
+    add_line(26, 0, 3, 1,  1, 5);
+    add_line(27, 3, 0, 1,  1, 5);
+    add_line(28, 0, 4, 1, -1, 5);
+    add_line(29, 3, 7, 1, -1, 5);
+
+    /* DIAG4 */
+    add_line(30, 0, 4, 1,  1, 4);
+    add_line(31, 4, 0, 1,  1, 4);
+    add_line(32, 0, 3, 1, -1, 4);
+    add_line(33, 4, 7, 1, -1, 4);
+
+    /* CORNER33 (4 corners) */
+    for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) add_pat_sq(34, r, c);
+    for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) add_pat_sq(35, 7 - r, c);
+    for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) add_pat_sq(36, r, 7 - c);
+    for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) add_pat_sq(37, 7 - r, 7 - c);
+
+    /* CORNER42 (8 shapes, matching Zebra patterns.c) */
+    add_line(38, 0, 0, 0,  1, 4); add_line(38, 1, 0, 0,  1, 4);
+    add_line(39, 7, 0, 0,  1, 4); add_line(39, 6, 0, 0,  1, 4);
+    add_line(40, 0, 7, 0, -1, 4); add_line(40, 1, 7, 0, -1, 4);
+    add_line(41, 7, 7, 0, -1, 4); add_line(41, 6, 7, 0, -1, 4);
+    add_line(42, 0, 0,  1, 0, 4); add_line(42, 0, 1,  1, 0, 4);
+    add_line(43, 0, 7,  1, 0, 4); add_line(43, 0, 6,  1, 0, 4);
+    add_line(44, 7, 0, -1, 0, 4); add_line(44, 7, 1, -1, 0, 4);
+    add_line(45, 7, 7, -1, 0, 4); add_line(45, 7, 6, -1, 0, 4);
+}
+
+EvalModel *zsb_eval_alloc(void) {
+    void *ptr = NULL;
+    if (posix_memalign(&ptr, 64, sizeof(EvalModel)) != 0 || !ptr)
+        return NULL;
+    memset(ptr, 0, sizeof(EvalModel));
+    return (EvalModel *)ptr;
+}
+
+void zsb_eval_free(EvalModel *m) {
+    free(m);
+}
+
+void zsb_eval_init_heuristic(EvalModel *m) {
+    memset(m, 0, sizeof(*m));
+    m->loaded = 1;
+    m->mode = ZSB_EVAL_MODE_LINEAR;
+    m->has_embed = 0;
+
+    /* Simple classic Othello positional heuristic encoded into pattern tables
+       so the engine plays sensibly even before loading a trained model. */
+    static const int corner_val = 200;
+    for (int st = 0; st < ZSB_NUM_STAGES; st++) {
+        int mob_scale = (st < 40) ? 90 : (60 - st) * 4;
+        int disc_scale = (st < 42) ? -6 : (st - 42) * 8;
+        for (int i = 0; i < 128; i++) {
+            m->mob_w[st][i] = (int16_t)((i - 64) * mob_scale);
+        }
+        for (int i = 0; i < 129; i++) {
+            m->disc_w[st][i] = (int16_t)((i - 64) * disc_scale);
+        }
+        /* Corner33: reward corner occupancy, penalize X/C squares when corner empty */
+        uint32_t off = zsb_pat_offset[9];
+        for (uint32_t idx = 0; idx < 19683; idx++) {
+            int c0 = idx % 3;            /* corner */
+            int c1 = (idx / 3) % 3;      /* C square */
+            int c3 = (idx / 27) % 3;     /* C square */
+            int c4 = (idx / 81) % 3;     /* X square */
+            int v = 0;
+            if (c0 == 2) v += corner_val * 6;
+            else if (c0 == 1) v -= corner_val * 6;
+            else {
+                if (c4 == 2) v -= 420;
+                else if (c4 == 1) v += 420;
+                if (c1 == 2) v -= 140;
+                else if (c1 == 1) v += 140;
+                if (c3 == 2) v -= 140;
+                else if (c3 == 1) v += 140;
+            }
+            m->pat_w[st][off + idx] = (int16_t)(v * (60 - st / 2) / 60);
+        }
+    }
+}
+
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t pat_table_size;
+    uint32_t num_stages;
+    uint32_t emb_stages;
+    uint32_t emb_dim;
+    uint32_t mlp_in;
+    uint32_t mlp_hidden;
+    uint32_t has_embed;
+    uint32_t mode;
+} ModelHeader;
+
+bool zsb_eval_save(const EvalModel *m, const char *path) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return false;
+    ModelHeader h;
+    h.magic          = ZSB_MODEL_MAGIC;
+    h.version        = ZSB_MODEL_VERSION;
+    h.pat_table_size = ZSB_PAT_TABLE_SIZE;
+    h.num_stages     = ZSB_NUM_STAGES;
+    h.emb_stages     = ZSB_EMB_STAGES;
+    h.emb_dim        = ZSB_EMB_DIM;
+    h.mlp_in         = ZSB_MLP_IN;
+    h.mlp_hidden     = ZSB_MLP_HIDDEN;
+    h.has_embed      = (uint32_t)m->has_embed;
+    h.mode           = (uint32_t)m->mode;
+
+    bool ok = (fwrite(&h, sizeof(h), 1, f) == 1);
+    ok &= (fwrite(m->pat_w,  sizeof(m->pat_w),  1, f) == 1);
+    ok &= (fwrite(m->mob_w,  sizeof(m->mob_w),  1, f) == 1);
+    ok &= (fwrite(m->disc_w, sizeof(m->disc_w), 1, f) == 1);
+    ok &= (fwrite(m->bias,   sizeof(m->bias),   1, f) == 1);
+    if (m->has_embed) {
+        ok &= (fwrite(m->emb,     sizeof(m->emb),     1, f) == 1);
+        ok &= (fwrite(m->fm_w,    sizeof(m->fm_w),    1, f) == 1);
+        ok &= (fwrite(m->fm_bias, sizeof(m->fm_bias), 1, f) == 1);
+        ok &= (fwrite(m->mlp_w1,  sizeof(m->mlp_w1),  1, f) == 1);
+        ok &= (fwrite(m->mlp_b1,  sizeof(m->mlp_b1),  1, f) == 1);
+        ok &= (fwrite(m->mlp_w2,  sizeof(m->mlp_w2),  1, f) == 1);
+        ok &= (fwrite(m->mlp_b2,  sizeof(m->mlp_b2),  1, f) == 1);
+    }
+    fclose(f);
+    return ok;
+}
+
+bool zsb_eval_load(EvalModel *m, const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    ModelHeader h;
+    if (fread(&h, sizeof(h), 1, f) != 1) { fclose(f); return false; }
+    if (h.magic != ZSB_MODEL_MAGIC || h.version != ZSB_MODEL_VERSION ||
+        h.pat_table_size != ZSB_PAT_TABLE_SIZE || h.num_stages != ZSB_NUM_STAGES ||
+        h.emb_stages != ZSB_EMB_STAGES || h.emb_dim != ZSB_EMB_DIM ||
+        h.mlp_in != ZSB_MLP_IN || h.mlp_hidden != ZSB_MLP_HIDDEN) {
+        fclose(f);
+        return false;
+    }
+    bool ok = (fread(m->pat_w,  sizeof(m->pat_w),  1, f) == 1);
+    ok &= (fread(m->mob_w,  sizeof(m->mob_w),  1, f) == 1);
+    ok &= (fread(m->disc_w, sizeof(m->disc_w), 1, f) == 1);
+    ok &= (fread(m->bias,   sizeof(m->bias),   1, f) == 1);
+    m->has_embed = (int)h.has_embed;
+    m->mode = (EvalMode)h.mode;
+    if (m->has_embed) {
+        ok &= (fread(m->emb,     sizeof(m->emb),     1, f) == 1);
+        ok &= (fread(m->fm_w,    sizeof(m->fm_w),    1, f) == 1);
+        ok &= (fread(m->fm_bias, sizeof(m->fm_bias), 1, f) == 1);
+        ok &= (fread(m->mlp_w1,  sizeof(m->mlp_w1),  1, f) == 1);
+        ok &= (fread(m->mlp_b1,  sizeof(m->mlp_b1),  1, f) == 1);
+        ok &= (fread(m->mlp_w2,  sizeof(m->mlp_w2),  1, f) == 1);
+        ok &= (fread(m->mlp_b2,  sizeof(m->mlp_b2),  1, f) == 1);
+    }
+    fclose(f);
+    m->loaded = ok ? 1 : 0;
+    return ok;
+}
+
+void zsb_eval_state_set(EvalState *st, uint64_t P, uint64_t O) {
+    memset(st, 0, sizeof(*st));
+    uint64_t b = P;
+    while (b) {
+        int sq = zsb_pop_lsb(&b);
+        int n = zsb_sq_update_count[sq];
+        const PatUpdate *u = zsb_sq_updates[sq];
+        for (int i = 0; i < n; i++) {
+            uint32_t p3 = u[i].pow3;
+            st->idx[0][u[i].inst] += p3 + p3;
+            st->idx[1][u[i].inst] += p3;
+        }
+    }
+    b = O;
+    while (b) {
+        int sq = zsb_pop_lsb(&b);
+        int n = zsb_sq_update_count[sq];
+        const PatUpdate *u = zsb_sq_updates[sq];
+        for (int i = 0; i < n; i++) {
+            uint32_t p3 = u[i].pow3;
+            st->idx[0][u[i].inst] += p3;
+            st->idx[1][u[i].inst] += p3 + p3;
+        }
+    }
+    st->side = 0;
+}
+
+ZSB_INLINE int clamp_i(int x, int lo, int hi) {
+    return x < lo ? lo : (x > hi ? hi : x);
+}
+
+static int eval_mlp_head(const EvalModel *m, int estage, const uint32_t *idx,
+                         int my_mob, int opp_mob, int my_discs, int corner_diff) {
+    int16_t acc[ZSB_NUM_PAT_TYPES * ZSB_EMB_DIM];
+    memset(acc, 0, sizeof(acc));
+
+    const int8_t (*emb_tbl)[ZSB_EMB_DIM] = m->emb[estage];
+    for (int i = 0; i < ZSB_NUM_PAT_INST; i++) {
+        int t = zsb_pat_type[i];
+        const int8_t *e = emb_tbl[zsb_pat_offset[t] + idx[i]];
+        int16_t *a = &acc[t * ZSB_EMB_DIM];
+        a[0] += e[0];
+        a[1] += e[1];
+        a[2] += e[2];
+        a[3] += e[3];
+    }
+
+    /* Pack shifted uint8 inputs [0..127] (0 => -64, 64 => 0, 127 => +63) */
+    ZSB_ALIGN(32) uint8_t x[ZSB_MLP_IN];
+    for (int k = 0; k < ZSB_NUM_PAT_TYPES * ZSB_EMB_DIM; k++) {
+        x[k] = (uint8_t)clamp_i((acc[k] >> 1) + 64, 0, 127);
+    }
+    x[44] = (uint8_t)clamp_i(my_mob * 4, 0, 127);
+    x[45] = (uint8_t)clamp_i(opp_mob * 4, 0, 127);
+    x[46] = (uint8_t)clamp_i(my_discs * 2, 0, 127);
+    x[47] = (uint8_t)clamp_i(64 + corner_diff * 12, 0, 127);
+
+    int32_t out = m->mlp_b2[estage];
+
+#if ZSB_HAS_AVX2
+    const __m256i vx0 = _mm256_load_si256((const __m256i *)(x + 0));
+    const __m128i vx1 = _mm_load_si128((const __m128i *)(x + 32));
+    const __m256i ones = _mm256_set1_epi16(1);
+
+    for (int h = 0; h < ZSB_MLP_HIDDEN; h++) {
+        const int8_t *w = m->mlp_w1[estage][h];
+        __m256i vw0 = _mm256_load_si256((const __m256i *)(w + 0));
+        __m256i p0  = _mm256_maddubs_epi16(vx0, vw0);
+        __m256i s0  = _mm256_madd_epi16(p0, ones);
+
+        __m128i vw1 = _mm_load_si128((const __m128i *)(w + 32));
+        __m128i p1  = _mm_maddubs_epi16(vx1, vw1);
+        __m128i s1  = _mm_madd_epi16(p1, _mm256_castsi256_si128(ones));
+
+        __m128i sum = _mm_add_epi32(_mm256_castsi256_si128(s0), _mm256_extracti128_si256(s0, 1));
+        sum = _mm_add_epi32(sum, s1);
+        sum = _mm_hadd_epi32(sum, sum);
+        sum = _mm_hadd_epi32(sum, sum);
+        int32_t act = _mm_cvtsi128_si32(sum) + m->mlp_b1[estage][h];
+        if (act > 0) {
+            int32_t q = act >> 7;
+            if (q > 127) q = 127;
+            out += q * m->mlp_w2[estage][h];
+        }
+    }
+#else
+    for (int h = 0; h < ZSB_MLP_HIDDEN; h++) {
+        const int8_t *w = m->mlp_w1[estage][h];
+        int32_t acc_h = m->mlp_b1[estage][h];
+        for (int k = 0; k < ZSB_MLP_IN; k++) {
+            acc_h += (int32_t)x[k] * (int32_t)w[k];
+        }
+        if (acc_h > 0) {
+            int32_t q = acc_h >> 7;
+            if (q > 127) q = 127;
+            out += q * m->mlp_w2[estage][h];
+        }
+    }
+#endif
+    return out >> 6;
+}
+
+static int eval_fm_head(const EvalModel *m, int estage, const uint32_t *idx) {
+    /* Lightweight Factorization Machine: 0.5 * sum_d ((sum_i e_id)^2 - sum_i e_id^2) */
+    int32_t sum_v[ZSB_EMB_DIM] = {0, 0, 0, 0};
+    int32_t sum_sq[ZSB_EMB_DIM] = {0, 0, 0, 0};
+
+    const int8_t (*emb_tbl)[ZSB_EMB_DIM] = m->emb[estage];
+    for (int i = 0; i < ZSB_NUM_PAT_INST; i++) {
+        int t = zsb_pat_type[i];
+        const int8_t *e = emb_tbl[zsb_pat_offset[t] + idx[i]];
+        for (int d = 0; d < ZSB_EMB_DIM; d++) {
+            int32_t v = e[d];
+            sum_v[d]  += v;
+            sum_sq[d] += v * v;
+        }
+    }
+
+    int32_t out = m->fm_bias[estage];
+    for (int d = 0; d < ZSB_EMB_DIM; d++) {
+        int32_t inter = (sum_v[d] * sum_v[d] - sum_sq[d]) >> 1;
+        out += (inter * m->fm_w[estage][d]) >> 10;
+    }
+    return out;
+}
+
+int zsb_eval_full(const EvalModel *m, const EvalState *st,
+                  uint64_t P, uint64_t O, int my_mob, int opp_mob, int empties) {
+    int stage = 60 - empties;
+    if (stage < 0) stage = 0;
+    if (stage >= ZSB_NUM_STAGES) stage = ZSB_NUM_STAGES - 1;
+
+    const uint32_t *idx = st->idx[st->side];
+    const int16_t *pw = m->pat_w[stage];
+
+    int score = m->bias[stage];
+    /* Unrolled 46 pattern lookups (compiler auto-schedules independent loads!) */
+    for (int i = 0; i < ZSB_NUM_PAT_INST; i++) {
+        score += pw[zsb_pat_offset[zsb_pat_type[i]] + idx[i]];
+    }
+
+    int my_discs  = zsb_popcount64(P);
+    int opp_discs = zsb_popcount64(O);
+    int mob_idx   = clamp_i(64 + my_mob - opp_mob, 0, 127);
+    int disc_idx  = clamp_i(64 + my_discs - opp_discs, 0, 128);
+    score += m->mob_w[stage][mob_idx];
+    score += m->disc_w[stage][disc_idx];
+
+    if (m->has_embed) {
+        int estage = stage / (ZSB_NUM_STAGES / ZSB_EMB_STAGES);
+        if (estage >= ZSB_EMB_STAGES) estage = ZSB_EMB_STAGES - 1;
+        if (m->mode == ZSB_EVAL_MODE_MLP) {
+            int corner_diff = zsb_popcount64(P & ZSB_CORNER_MASK) -
+                              zsb_popcount64(O & ZSB_CORNER_MASK);
+            score += eval_mlp_head(m, estage, idx, my_mob, opp_mob, my_discs, corner_diff);
+        } else if (m->mode == ZSB_EVAL_MODE_FM) {
+            score += eval_fm_head(m, estage, idx);
+        }
+    }
+
+    return clamp_i(score, -ZSB_EVAL_WIN + 1, ZSB_EVAL_WIN - 1);
+}
+
+int zsb_eval(const EvalModel *m, const EvalState *st, uint64_t P, uint64_t O) {
+    int my_mob  = zsb_popcount64(zsb_get_moves(P, O));
+    int opp_mob = zsb_popcount64(zsb_get_moves(O, P));
+    int empties = zsb_popcount64(~(P | O));
+    return zsb_eval_full(m, st, P, O, my_mob, opp_mob, empties);
+}

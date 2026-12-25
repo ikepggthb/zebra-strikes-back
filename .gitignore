@@ -1,0 +1,19 @@
+# Build artifacts
+zebra-sb
+zebra-sb-portable
+zebra-sb-train
+zebra-sb.html
+zebra-sb.js
+zebra-sb.wasm
+*.o
+*.a
+
+# Data & trained models (raw Egaroucid training data must NOT be redistributed)
+data/
+
+# Python / OS / Editor
+__pycache__/
+*.pyc
+.DS_Store
+*.swp
+*~
